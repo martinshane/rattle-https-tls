@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""Verified HTTPS and TLS components for Rattle."""
+
+module(name = "rattle_https_tls")
+
+bazel_dep(name = "rattle")
+
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)

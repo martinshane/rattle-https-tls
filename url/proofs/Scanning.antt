@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Adapted from martinshane/rattle-web http/proofs/Scanning.antt.
+-- The list split agrees with a first-byte search.
+
+from Rattle.url.specs use
+    Bytes, split, push, empty, same_name
+
+from Rattle.std.specs.System.Path.Parts use Lacks
+
+from RattleGenerated.Prelude use
+    Bool, None, Some, [], cond, eqb, false,
+    length, true, ℕ, refl,
+    ◌++◌, ◌∷◌, ◌≡◌
+
+pub absent : (k : ℕ) (xs : Bytes)
+    → Lacks k xs
+    → split k xs ≡ (xs, None)
+absent _ [] _ = refl
+absent k (x ∷ xs) h =
+    grind only (h.0, absent k xs h.1)
+
+pub present : (k : ℕ) (xs ys : Bytes)
+    → Lacks k xs
+    → split k (xs ++ k ∷ ys) ≡ (xs, Some ys)
+present k [] ys _ = grind_qf
+present k (x ∷ xs) ys h =
+    grind only (h.0, present k xs ys h.1)
+
+pub empty_eq : (xs : Bytes)
+    → eqb (length xs) 0 ≡ empty xs
+empty_eq [] = refl
+empty_eq (_ ∷ _) = grind_qf
+
+pub same_name_empty : (xs : Bytes)
+    → same_name [] xs ≡ empty xs
+same_name_empty [] = refl
+same_name_empty (_ ∷ _) = refl

@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The HTTPS client and parser proofs are not yet implemented. Rattle itself is an unaudited research preview. See [Milestones](#milestones) for progress.
+> **Status: early work in progress.** The URL parser is proven (see [What is proven so far](#what-is-proven-so-far)). The request builder, response parser, JSON parser and TLS layer are not yet implemented, so this library cannot make an HTTPS request yet. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -26,7 +26,8 @@ The current scope assumes caller-supplied serialized JSON. JSON encoding and str
 
 | Layer | How it is handled |
 |---|---|
-| URL parsing, GET and POST request construction (validated headers, bounded POST bodies) | Planned: proven in Rattle |
+| URL parsing (`https://` only, DNS hostnames, port, path, query) | **Proven** in Rattle, FFI-free (`url/`) |
+| GET and POST request construction (validated headers, bounded POST bodies) | Planned: proven in Rattle |
 | HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | Planned: proven in Rattle |
 | JSON parsing | Planned: proven in Rattle |
 | TLS 1.2, certificate and hostname validation | Trusted BearSSL implementation and configuration |
@@ -48,11 +49,58 @@ targeting general-purpose use, particularly for TLS 1.3 and opaque Rust types.
 See Rattle's [threat model](https://github.com/anthropics/rattle/blob/3237c149/rattle/docs/THREAT_MODEL.md)
 and [FFI documentation](https://github.com/anthropics/rattle/blob/3237c149/rattle/compiler/backend/abi/ffi/README.md).
 
+## What is proven so far
+
+### `url`: restricted `https://` URL parser
+
+`url::parse(&str)` / `url::parse_bytes(&[u8])` return `Option<Url>` and accept a deliberately small profile:
+scheme `https` (any case), an ASCII DNS hostname (labels of 1–63 bytes,
+total at most 253, last label starting with a letter), an optional
+decimal port 1–65535 with no leading zeros (default 443), and a raw path
+and query of RFC 3986 characters with well-formed `%XX` escapes, at most
+2048 bytes together. It rejects userinfo, fragments, IP literals (IPv4
+and IPv6), IDNA/non-ASCII hosts, empty ports, and any control or space
+byte. Path and query bytes are returned unchanged, not decoded.
+
+What the compiler checked (upstream rev `3237c149`, `--define=checked=off`):
+
+- **Exact result.** Every function's result equals an executable AnTT
+  reference specification (`url/specs/Lib.antt`), and the library has no
+  panics or undefined behavior. `bazel build //url:url` passes.
+- **Independent safety theorem** (`url/specs/Safety.antt`, `parse_safe`):
+  for any accepted URL, the host is 1–253 bytes, the port is 1–65535, the
+  request target starts with `/` and is at most 2048 bytes, and neither
+  the host nor the target contains a NUL, CR, LF or space byte, so neither
+  can split or inject a header line.
+- **Independent grammar** (`url/specs/Grammar.antt`, separate target
+  `//url/grammar:url_grammar`): the parser accepts an input exactly when a
+  concatenation-based decomposition grammar describes every byte of it
+  (soundness and completeness).
+- **Tests and mutations.** 12 test functions over 125 catalog inputs
+  pass (`bazel test //url:url_test`). Eight deliberate bugs, including a
+  coordinated change to both code and reference that lets CR through, are
+  each rejected by a named proof goal: see [MUTATIONS.md](MUTATIONS.md).
+
+The `url` crate has no foreign code, so Rattle's backend theorem applies
+to it under the assumptions in Rattle's threat model.
+
+### How the AI collaboration was checked
+
+The plan, Rattle code and proofs were written with two AI agents (Claude
+and OpenAI Codex) and checked against the compiler, not taken on trust.
+One concrete example: Codex's first test catalog listed the valid URL
+`https://example.com/` as one that must be rejected. An independent
+Python grammar (`tests/fixtures/urls.py`) flagged it before any build;
+the case was replaced with `https://example.com:/` (an empty explicit
+port), which the checker and the Rattle tests both reject. The Python
+script checks the test expectations only; the parser itself is checked
+by the Rattle proofs above.
+
 ## Milestones
 
-1. Bootstrap Rattle and obtain a verdict for a C call with an explicit axiom. *(in progress)*
+1. Bootstrap Rattle *(done)* and obtain a verdict for a C call with an explicit axiom *(next)*.
 2. Fetch a bounded response through BearSSL and test certificate failures.
-3. Prove the URL, request and HTTP/1.1 response contracts, including
+3. Prove the URL *(done)*, request and HTTP/1.1 response contracts, including
    Content-Length and chunked response framing. Support GET and POST with
    validated caller-supplied headers and bounded POST bodies. Reject header
    injection and caller overrides of Host, Content-Length and Transfer-Encoding.

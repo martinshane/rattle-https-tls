@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Adapted from martinshane/rattle-web http/proofs/Invariants.antt.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.url.crate.given use
+    scan-same_name-given,
+    scan-has-given,
+    fields-labels-given,
+    fields-digits-given,
+    component-chars-given
+
+from Rattle.url.specs use
+    Bytes, same_name, contains, labels,
+    every, decimal, empty, chars
+
+from Rattle.core.specs.Text.Char use is_ascii_digit
+from Rattle.core.specs.Sequences.Search use starts_with
+
+from RattleGenerated.Prelude use
+    Bool, [], ◌∷◌, eqb, false, length, true, ℕ,
+    ◌≡◌, ◌<◌, ◌≤◌
+
+-- ---- Borrowed scans
+
+abbrev pub scan-same_name {𝓁} :
+    scan-same_name-given {𝓁, _}
+scan-same_name = record {
+  compare = λ now.
+      same_name now.args.left.now now.args.right.now
+        ≡ same_name now.a.now now.b.now;
+  compare-measure = λ now. length now.a;
+}
+
+abbrev pub scan-has {𝓁} :
+    scan-has-given {𝓁, _}
+scan-has = record {
+  loop-b = λ now.
+      contains now.args.wanted now.args.input.now
+        ≡ contains now.args.wanted now.b-iterator;
+}
+
+-- ---- DNS label state
+
+abbrev pub fields-labels {𝓁} :
+    fields-labels-given {𝓁, _}
+fields-labels = record {
+  loop-b = λ now.
+      (labels 0 false false now.args.input.now
+        ≡ labels now.width now.dash now.alpha now.b-iterator)
+      × (now.width ≤ 63);
+}
+
+-- ---- Decimal ports
+
+-- Five digits fit in u32. Each implication bounds the accumulator
+-- before another digit may be consumed.
+
+abbrev pub fields-digits {𝓁} :
+    fields-digits-given {𝓁, _}
+fields-digits = record {
+  loop-b = λ now.
+      (empty now.args.input.now ≡ false)
+      × (length now.args.input.now ≤ 5)
+      × (starts_with eqb now.args.input.now [ 48 ] ≡ false)
+      × (length now.b-iterator ≤ 5)
+      × (every is_ascii_digit now.args.input.now
+          ≡ every is_ascii_digit now.b-iterator)
+      × (decimal 0 now.args.input.now
+          ≡ decimal now.number now.b-iterator)
+      × (5 ≤ length now.b-iterator → now.number < 1)
+      × (4 ≤ length now.b-iterator → now.number < 10)
+      × (3 ≤ length now.b-iterator → now.number < 100)
+      × (2 ≤ length now.b-iterator → now.number < 1000)
+      × (1 ≤ length now.b-iterator → now.number < 10000)
+      × (now.number < 100000);
+}
+
+-- ---- Raw percent escapes
+
+abbrev pub component-chars {𝓁} :
+    component-chars-given {𝓁, _}
+component-chars = record {
+  loop-b = λ now.
+      chars now.args.query 0 now.args.input.now
+        ≡ chars now.args.query now.pending now.b-iterator;
+}

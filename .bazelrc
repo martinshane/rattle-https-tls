@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+
+build --incompatible_strict_action_env
+build --sandbox_default_allow_network=false
+
+test --test_output=errors
+
+# Use the published, trusted standard-library proof pack.
+build:prechecked --define=checked=take
+
+# Recheck the logic and standard library from source.
+build:recheck --define=checked=off
+
+# Serialize Bazel actions on smaller machines.
+build:small --jobs=1
+
+# Match the local Rattle checkout's build options, if present.
+try-import %workspace%/../rattle/rattle/user.bazelrc
+
+# Optional project-local settings.
+try-import %workspace%/user.bazelrc
+try-import %workspace%/.bazelrc.local

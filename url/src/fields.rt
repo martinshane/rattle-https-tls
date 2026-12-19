@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! DNS hostnames and bounded decimal ports.
+//!
+//! Adapted from martinshane/rattle-web http/src/fields.rt.
+//! The final DNS label must begin with an ASCII letter.
+
+use crate::scan;
+
+#[total]
+fn host_byte(b: u8) -> bool
+    ensures { result ≡ specs.host_byte b }
+{
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'.'
+}
+
+#[total]
+fn label_step(width: u8, dash: bool, b: u8) -> bool
+    ensures { result ≡ specs.label_step width dash b }
+{
+    if b == b'.' {
+        width > 0 && !dash
+    } else {
+        width < 63 && (width != 0 || b != b'-')
+    }
+}
+
+#[total]
+fn labels(input: &[u8]) -> bool
+    ensures { result ≡ specs.labels 0 false false input.now }
+{
+    let mut width = 0u8;
+    let mut dash = false;
+    let mut alpha = false;
+
+    for &b in input {
+        if !host_byte(b) || !label_step(width, dash, b) {
+            return false;
+        }
+
+        if width == 0 {
+            alpha = b.is_ascii_alphabetic();
+        }
+
+        dash = b == b'-';
+
+        if b == b'.' {
+            width = 0;
+        } else {
+            width += 1;
+        }
+    }
+
+    width > 0 && !dash && alpha
+}
+
+#[total]
+pub fn hostname(input: &[u8]) -> bool
+    ensures { result ≡ specs.hostname input.now }
+{
+    input.len() > 0 && input.len() <= 253 && labels(input)
+}
+
+#[total]
+fn digits(input: &[u8]) -> Option<u16>
+    ensures { result ≡ specs.port_of (Some input.now) }
+{
+    if scan::empty(input)
+        || input.len() > 5
+        || scan::prefix(input, b"0")
+    {
+        return None;
+    }
+
+    let mut number = 0u32;
+
+    for &b in input {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+
+        number = number * 10 + (b - b'0') as u32;
+    }
+
+    if number == 0 || number > 65535 {
+        return None;
+    }
+
+    Some(number as u16)
+}
+
+#[total]
+pub fn port(input: Option<&[u8]>) -> Option<u16>
+    ensures { result ≡ specs.port_of (specs.seen input) }
+{
+    match input {
+        None => Some(443),
+        Some(xs) => digits(xs),
+    }
+}

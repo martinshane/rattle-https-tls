@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! HTTPS URL fixtures.
+//!
+//! Fixture organization adapted from martinshane/rattle-web
+//! http/src/tests.rt and tests/fixtures/heads.py.
+//!
+//! Literal calls between the catalog markers are also read by
+//! tests/fixtures/urls.py.
+
+use crate::{parse, parse_bytes};
+
+fn accepted(
+    input: &[u8],
+    authority: &[u8],
+    host: &[u8],
+    port: u16,
+    path: &[u8],
+    query: Option<&[u8]>,
+) {
+    let Some(url) = parse_bytes(input) else {
+        assert!(false);
+        return;
+    };
+
+    assert!(url.authority() == authority);
+    assert!(url.host() == host);
+    assert!(url.port() == port);
+    assert!(url.path() == path);
+
+    match query {
+        None => assert!(url.query().is_none()),
+        Some(expected) => {
+            match url.query() {
+                None => assert!(false),
+                Some(actual) => assert!(actual == expected),
+            }
+        }
+    }
+}
+
+fn plain(
+    input: &[u8],
+    authority: &[u8],
+    host: &[u8],
+    port: u16,
+    path: &[u8],
+) {
+    accepted(input, authority, host, port, path, None);
+}
+
+fn queried(
+    input: &[u8],
+    authority: &[u8],
+    host: &[u8],
+    port: u16,
+    path: &[u8],
+    query: &[u8],
+) {
+    accepted(input, authority, host, port, path, Some(query));
+}
+
+fn bad(input: &[u8]) {
+    assert!(parse_bytes(input).is_none());
+}
+
+// BEGIN URL CATALOG
+
+#[test]
+fn scheme_cases() {
+    plain(b"https://example.com", b"example.com", b"example.com", 443, b"/");
+    plain(b"HTTPS://EXAMPLE.COM/", b"EXAMPLE.COM", b"EXAMPLE.COM", 443, b"/");
+    plain(b"hTtPs://Example.Com/a", b"Example.Com", b"Example.Com", 443, b"/a");
+    plain(b"https://x", b"x", b"x", 443, b"/");
+    bad(b"");
+    bad(b"https");
+    bad(b"https://");
+    bad(b"http://example.com");
+    bad(b"https:/example.com");
+    bad(b"https:example.com");
+    bad(b"//example.com");
+    bad(b" https://example.com");
+    bad(b"https:///path");
+    bad(b"https://?query");
+}
+
+#[test]
+fn host_cases() {
+    plain(b"https://localhost/", b"localhost", b"localhost", 443, b"/");
+    plain(b"https://a-b.example/", b"a-b.example", b"a-b.example", 443, b"/");
+    plain(b"https://123.example/", b"123.example", b"123.example", 443, b"/");
+    plain(b"https://a.b.c/", b"a.b.c", b"a.b.c", 443, b"/");
+    plain(b"https://xn--fiqs8s.example/", b"xn--fiqs8s.example", b"xn--fiqs8s.example", 443, b"/");
+    bad(b"https://.example.com");
+    bad(b"https://example..com");
+    bad(b"https://example.com.");
+    bad(b"https://-example.com");
+    bad(b"https://example-.com");
+    bad(b"https://example.-com");
+    bad(b"https://example.com-");
+    bad(b"https://exa_mple.com");
+    bad(b"https://a.1example");
+    bad(b"https://user@example.com");
+    bad(b"https://user:pass@example.com");
+    bad(b"https://%65xample.com");
+    bad(b"https://example.com#fragment");
+    bad(b"https://example.com:/");
+    bad(b"https://example.com /");
+    bad(b"https://example.com\\path");
+    bad(b"https://ex\x00ample.com/");
+    bad(b"https://ex\rample.com/");
+    bad(b"https://ex\nample.com/");
+    bad(b"https://ex\tample.com/");
+    bad(b"https://caf\xc3\xa9.example/");
+}
+
+#[test]
+fn address_cases() {
+    bad(b"https://127.0.0.1/");
+    bad(b"https://192.168.1.1/");
+    bad(b"https://127.1/");
+    bad(b"https://999.1/");
+    bad(b"https://2130706433/");
+    bad(b"https://0x7f000001/");
+    bad(b"https://0177.0.0.1/");
+    bad(b"https://[::1]/");
+    bad(b"https://[2001:db8::1]:443/");
+    bad(b"https://::1/");
+}
+
+#[test]
+fn port_cases() {
+    plain(b"https://x:1", b"x:1", b"x", 1, b"/");
+    plain(b"https://x:80/", b"x:80", b"x", 80, b"/");
+    plain(b"https://x:443/", b"x:443", b"x", 443, b"/");
+    plain(b"https://x:8443/a", b"x:8443", b"x", 8443, b"/a");
+    plain(b"https://x:65535", b"x:65535", b"x", 65535, b"/");
+    bad(b"https://x:");
+    bad(b"https://x:0");
+    bad(b"https://x:00");
+    bad(b"https://x:01");
+    bad(b"https://x:0443");
+    bad(b"https://x:65536");
+    bad(b"https://x:99999");
+    bad(b"https://x:100000");
+    bad(b"https://x:-1");
+    bad(b"https://x:+443");
+    bad(b"https://x:44a");
+    bad(b"https://x:443:443");
+    bad(b"https://:443/");
+}
+
+#[test]
+fn path_cases() {
+    plain(b"https://x/", b"x", b"x", 443, b"/");
+    plain(b"https://x//a///b/", b"x", b"x", 443, b"//a///b/");
+    plain(b"https://x/./a/../b", b"x", b"x", 443, b"/./a/../b");
+    plain(b"https://x/a:b@c", b"x", b"x", 443, b"/a:b@c");
+    plain(b"https://x/-._~!$&'()*+,;=:@/", b"x", b"x", 443, b"/-._~!$&'()*+,;=:@/");
+    plain(b"https://x/a%2Fb", b"x", b"x", 443, b"/a%2Fb");
+    plain(b"https://x/%00%23%3F", b"x", b"x", 443, b"/%00%23%3F");
+    plain(b"https://x/%0D%0A", b"x", b"x", 443, b"/%0D%0A");
+    bad(b"https://x/a b");
+    bad(b"https://x/a\r\nInjected:yes");
+    bad(b"https://x/a\nb");
+    bad(b"https://x/a\rb");
+    bad(b"https://x/a\tb");
+    bad(b"https://x/a\x00b");
+    bad(b"https://x/a\x7fb");
+    bad(b"https://x/a\xffb");
+    bad(b"https://x/a\\b");
+    bad(b"https://x/a#b");
+    bad(b"https://x/a[b]");
+    bad(b"https://x/<a>");
+}
+
+#[test]
+fn query_cases() {
+    queried(b"https://x?", b"x", b"x", 443, b"/", b"");
+    queried(b"https://x/?", b"x", b"x", 443, b"/", b"");
+    queried(b"https://x?a=b+c", b"x", b"x", 443, b"/", b"a=b+c");
+    queried(b"https://x/a?x=%26&y=%23", b"x", b"x", 443, b"/a", b"x=%26&y=%23");
+    queried(b"https://x/a??b?c", b"x", b"x", 443, b"/a", b"?b?c");
+    queried(b"https://x?http://a:b@c/", b"x", b"x", 443, b"/", b"http://a:b@c/");
+    queried(b"https://x:443/a%2Fb?x=?", b"x:443", b"x", 443, b"/a%2Fb", b"x=?");
+    queried(b"https://x?x=%0d%0A", b"x", b"x", 443, b"/", b"x=%0d%0A");
+    bad(b"https://x?x=a b");
+    bad(b"https://x?x=#");
+    bad(b"https://x?x=\x00");
+    bad(b"https://x?x=\r");
+    bad(b"https://x?x=\n");
+    bad(b"https://x?x=\t");
+    bad(b"https://x?x=\\");
+    bad(b"https://x?x=\xff");
+}
+
+#[test]
+fn escape_cases() {
+    plain(b"https://x/%aF%01", b"x", b"x", 443, b"/%aF%01");
+    queried(b"https://x?%25+%2b", b"x", b"x", 443, b"/", b"%25+%2b");
+    bad(b"https://x/%");
+    bad(b"https://x/%0");
+    bad(b"https://x/%GG");
+    bad(b"https://x/%0G");
+    bad(b"https://x/%G0");
+    bad(b"https://x/%?x");
+    bad(b"https://x/%2?a");
+    bad(b"https://x?%");
+    bad(b"https://x?%0");
+    bad(b"https://x?%GG");
+    bad(b"https://x?%0%");
+}
+
+// END URL CATALOG
+
+#[test]
+fn string_entry_point() {
+    let Some(url) = parse("HTTPS://Example.com:8443/a?b=2") else {
+        assert!(false);
+        return;
+    };
+
+    assert!(url.authority() == "Example.com:8443".as_bytes());
+    assert!(url.host() == "Example.com".as_bytes());
+    assert!(url.port() == 8443);
+    assert!(url.path() == "/a".as_bytes());
+
+    match url.query() {
+        None => assert!(false),
+        Some(q) => assert!(q == "b=2".as_bytes()),
+    }
+
+    assert!(parse("https://café.example/").is_none());
+    assert!(parse("http://example.com").is_none());
+}
+
+fn host_url(host: &[u8]) -> Vec<u8> {
+    let mut input = Vec::new();
+
+    input.extend_from_bytes(b"https://");
+    input.extend_from_bytes(host);
+    input.push(b'/');
+
+    input
+}
+
+#[test]
+fn label_boundaries() {
+    let exact = [b'a'; 63];
+    let over = [b'a'; 64];
+
+    let good = host_url(&exact);
+    let rejected = host_url(&over);
+
+    plain(good.as_slice(), &exact, &exact, 443, b"/");
+    bad(rejected.as_slice());
+}
+
+#[test]
+fn hostname_boundaries() {
+    let mut host = Vec::new();
+
+    host.extend_from_bytes(&[b'a'; 63]);
+    host.push(b'.');
+    host.extend_from_bytes(&[b'b'; 63]);
+    host.push(b'.');
+    host.extend_from_bytes(&[b'c'; 63]);
+    host.push(b'.');
+    host.extend_from_bytes(&[b'd'; 61]);
+
+    assert!(host.len() == 253);
+
+    let exact = host_url(host.as_slice());
+
+    plain(exact.as_slice(), host.as_slice(), host.as_slice(), 443, b"/");
+
+    host.push(b'd');
+
+    assert!(host.len() == 254);
+
+    let over = host_url(host.as_slice());
+    bad(over.as_slice());
+}
+
+#[test]
+fn url_boundaries() {
+    let mut path = Vec::new();
+
+    path.push(b'/');
+    path.extend_from_bytes(&[b'a'; 2038]);
+
+    let mut input = Vec::new();
+
+    input.extend_from_bytes(b"https://x");
+    input.extend_from_bytes(path.as_slice());
+
+    assert!(input.len() == 2048);
+
+    plain(input.as_slice(), b"x", b"x", 443, path.as_slice());
+
+    input.push(b'a');
+
+    assert!(input.len() == 2049);
+    bad(input.as_slice());
+}
+
+#[test]
+fn query_boundaries() {
+    let query = [b'a'; 2038];
+    let mut input = Vec::new();
+
+    input.extend_from_bytes(b"https://x?");
+    input.extend_from_bytes(&query);
+
+    assert!(input.len() == 2048);
+
+    queried(input.as_slice(), b"x", b"x", 443, b"/", &query);
+
+    input.push(b'a');
+
+    assert!(input.len() == 2049);
+    bad(input.as_slice());
+}

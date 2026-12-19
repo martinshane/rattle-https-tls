@@ -1,0 +1,297 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A bounded HTTPS URL grammar over byte lists.
+--
+-- Adapted from martinshane/rattle-web http/specs/Lib.antt.
+-- URL components retain their original spelling, except that an
+-- omitted path is represented by one slash.
+--
+-- DNS hostnames only. No literal addresses, userinfo or fragments.
+
+pub mod Safety
+
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [],
+    cond, drop, eqb, false, leb, length, ltb, not,
+    take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌+◌, ◌-◌, ◌*◌,
+    ◌++◌, ◌∷◌, ◌≡◌
+
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.core.specs.Text.Char use
+    eq_ignore_ascii_case,
+    is_ascii_alphabetic,
+    is_ascii_alphanumeric,
+    is_ascii_digit,
+    is_ascii_hexdigit
+
+from Rattle.core.specs.Sequences.Search use starts_with
+from RattleOwnership.References use RefValue
+from text.TextBytes use bytes
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub max_url : ℕ
+max_url = 2048
+
+abbrev pub max_host : ℕ
+max_host = 253
+
+abbrev pub max_label : ℕ
+max_label = 63
+
+abbrev pub default_port : ℕ
+default_port = 443
+
+-- Project an optional borrowed slice into its mathematical value.
+-- In particular, Some [] differs from None.
+
+abbrev pub seen : Option (RefValue Bytes) → Option Bytes
+seen None = None
+seen (Some s) = Some s.now
+
+-- ---- Basic byte operations
+
+abbrev pub empty : Bytes → Bool
+empty [] = true
+empty (_ ∷ _) = false
+
+abbrev pub same_name : Bytes → Bytes → Bool
+same_name = list_eq eq_ignore_ascii_case
+
+abbrev pub every : {A : Type 0} → (A → Bool) → List A → Bool
+every _ [] = true
+every f (x ∷ xs) = f x && every f xs
+
+abbrev pub contains : ℕ → Bytes → Bool
+contains _ [] = false
+contains k (x ∷ xs) = eqb x k || contains k xs
+
+-- ---- A first-delimiter split
+
+abbrev pub Pieces : Type 0
+Pieces = Bytes × Option Bytes
+
+abbrev pub push : ℕ → Pieces → Pieces
+push x p = (x ∷ p.0, p.1)
+
+abbrev pub split : ℕ → Bytes → Pieces
+split _ [] = ([], None)
+split k (x ∷ xs) =
+    cond (eqb x k)
+      ([], Some xs)
+      (push x (split k xs))
+
+-- The delimiter is present precisely when the suffix is present.
+
+abbrev pub suffix : ℕ → Option Bytes → Bytes
+suffix _ None = []
+suffix k (Some xs) = k ∷ xs
+
+-- ---- DNS names
+
+-- The label state consists of:
+--   width, the number of bytes in the current label;
+--   dash, whether the previous byte was a hyphen;
+--   alpha, whether the current label started with a letter.
+
+abbrev pub host_byte : ℕ → Bool
+host_byte b =
+    is_ascii_alphanumeric b || eqb b 45 || eqb b 46
+
+abbrev pub label_step : ℕ → Bool → ℕ → Bool
+label_step width dash b =
+    cond (eqb b 46)
+      (ltb 0 width && not dash)
+      (ltb width max_label
+        && (not (eqb width 0) || not (eqb b 45)))
+
+abbrev pub next_width : ℕ → ℕ → ℕ
+next_width width b =
+    cond (eqb b 46) 0 (width + 1)
+
+abbrev pub next_alpha : ℕ → Bool → ℕ → Bool
+next_alpha width alpha b =
+    cond (eqb width 0) (is_ascii_alphabetic b) alpha
+
+abbrev pub labels : ℕ → Bool → Bool → Bytes → Bool
+labels width dash alpha [] =
+    ltb 0 width && not dash && alpha
+labels width dash alpha (b ∷ xs) =
+    host_byte b
+    && (label_step width dash b
+        && labels
+            (next_width width b)
+            (eqb b 45)
+            (next_alpha width alpha b)
+            xs)
+
+abbrev pub hostname : Bytes → Bool
+hostname xs =
+    (ltb 0 (length xs) && leb (length xs) max_host)
+    && labels 0 false false xs
+
+-- ---- Decimal ports
+
+-- Adapted from martinshane/rattle-web http/specs/Lib.antt.
+-- Leading zeroes, zero, and more than five digits are rejected.
+
+abbrev pub decimal : ℕ → Bytes → ℕ
+decimal n [] = n
+decimal n (b ∷ rest) =
+    decimal (n * 10 + (b - 48)) rest
+
+abbrev pub valid_port : Bytes → Bool
+valid_port xs =
+    not (empty xs)
+    && leb (length xs) 5
+    && not (starts_with eqb xs [ 48 ])
+    && every is_ascii_digit xs
+    && ltb 0 (decimal 0 xs)
+    && leb (decimal 0 xs) 65535
+
+abbrev pub port_of : Option Bytes → Option ℕ
+port_of None = Some default_port
+port_of (Some xs) =
+    cond (valid_port xs)
+      (Some (decimal 0 xs))
+      None
+
+-- ---- Path and query
+
+-- RFC 3986 unreserved, sub-delims, colon, at sign and slash.
+-- A question mark is ordinary only within the query.
+-- A percent sign begins an escape in either component.
+
+abbrev pub ordinary : Bool → ℕ → Bool
+ordinary query b =
+    is_ascii_alphanumeric b
+    || contains b (bytes "-._~!$&'()*+,;=:@/")
+    || (query && eqb b 63)
+
+-- pending = 0 in ordinary text.
+-- pending = 2 immediately after a percent sign.
+-- pending = 1 immediately after its first hexadecimal digit.
+
+abbrev pub allowed : Bool → ℕ → ℕ → Bool
+allowed query pending b =
+    cond (eqb pending 0)
+      (eqb b 37 || ordinary query b)
+      (is_ascii_hexdigit b)
+
+abbrev pub next_pending : ℕ → ℕ → ℕ
+next_pending pending b =
+    cond (eqb pending 0)
+      (cond (eqb b 37) 2 0)
+      (pending - 1)
+
+abbrev pub chars : Bool → ℕ → Bytes → Bool
+chars _ pending [] = eqb pending 0
+chars query pending (b ∷ xs) =
+    allowed query pending b
+    && chars query (next_pending pending b) xs
+
+-- A missing path and an explicit slash both denote "/".
+-- A present slash is restored after splitting at its first occurrence.
+
+abbrev pub path_of : Option Bytes → Bytes
+path_of None = [ 47 ]
+path_of (Some xs) = 47 ∷ xs
+
+abbrev pub valid_path : Bytes → Bool
+valid_path p =
+    starts_with eqb p [ 47 ] && chars false 0 p
+
+abbrev pub query_chars : Option Bytes → Bool
+query_chars None = true
+query_chars (Some xs) = chars true 0 xs
+
+abbrev pub query_suffix : Option Bytes → Bytes
+query_suffix q = suffix 63 q
+
+abbrev pub query_ok : Bytes → Option Bytes → Bool
+query_ok p q =
+    leb (length p + length (query_suffix q)) max_url
+    && query_chars q
+
+-- ---- The public model
+
+pub record Parts : Type 0 where
+  pub authority : Bytes
+  pub host : Bytes
+  pub port : ℕ
+  pub path : Bytes
+  pub query : Option Bytes
+
+abbrev pub pack :
+    Bytes → Bytes → ℕ → Bytes → Option Bytes → Parts
+pack a h n p q =
+    record {
+      authority = a;
+      host = h;
+      port = n;
+      path = p;
+      query = q;
+    }
+
+abbrev pub target : Parts → Bytes
+target u = u.path ++ query_suffix u.query
+
+abbrev pub checks :
+    Bytes → Bytes → Option Bytes → Bool
+checks h p q =
+    hostname h && (valid_path p && query_ok p q)
+
+abbrev pub ValidParts : Parts → Type 0
+ValidParts u =
+    ((split 58 u.authority).0 ≡ u.host)
+    × (port_of (split 58 u.authority).1 ≡ Some u.port)
+    × (checks u.host u.path u.query ≡ true)
+
+-- ---- The reference parser
+
+-- Keeping the last decision separate makes it possible to prove
+-- the value of every successful result without unfolding the scans.
+
+abbrev pub emit :
+    Bytes → Bytes → Bytes → Option Bytes
+    → Bool → Option ℕ → Option Parts
+emit _ _ _ _ _ None = None
+emit a h p q good (Some n) =
+    cond good (Some (pack a h n p q)) None
+
+abbrev pub with_host :
+    Bytes → Bytes → Option Bytes → Pieces → Option Parts
+with_host a p q hp =
+    emit a hp.0 p q
+      (checks hp.0 p q)
+      (port_of hp.1)
+
+abbrev pub finish :
+    Bytes → Bytes → Option Bytes → Option Parts
+finish a p q =
+    with_host a p q (split 58 a)
+
+abbrev pub with_path :
+    Option Bytes → Pieces → Option Parts
+with_path q ap =
+    finish ap.0 (path_of ap.1) q
+
+abbrev pub with_query : Pieces → Option Parts
+with_query sq =
+    with_path sq.1 (split 47 sq.0)
+
+abbrev pub body : Bytes → Option Parts
+body xs = with_query (split 63 xs)
+
+abbrev pub header : Bytes → Bool
+header xs =
+    (leb 8 (length xs) && leb (length xs) max_url)
+    && same_name (take 8 xs) (bytes "https://")
+
+abbrev pub parse_url : Bytes → Option Parts
+parse_url xs =
+    cond (header xs)
+      (body (drop 8 xs))
+      None

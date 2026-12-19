@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Borrowed byte-slice primitives.
+//!
+//! Adapted from martinshane/rattle-web http/src/scan.rt
+//! and http/src/fields.rt.
+
+use core::slice::words::find_byte;
+
+ghost {
+    from Rattle.core.specs.Sequences.Search use starts_with
+};
+
+#[total]
+pub fn empty(input: &[u8]) -> bool
+    ensures { result ≡ specs.empty input.now }
+{
+    input.is_empty()
+}
+
+#[total]
+pub fn prefix(input: &[u8], needle: &[u8]) -> bool
+    ensures { result ≡ starts_with eqb input.now needle.now }
+    ensures fits { result ≡ true → length needle.now ≤ length input.now }
+{
+    input.starts_with(needle)
+}
+
+#[total]
+pub fn same_name(left: &[u8], right: &[u8]) -> bool
+    ensures { result ≡ specs.same_name left.now right.now }
+{
+    let mut a = left;
+    let mut b = right;
+
+    'compare: loop {
+        match a.split_first() {
+            None => return empty(b),
+            Some((x, xs)) => {
+                let Some((y, ys)) = b.split_first() else {
+                    return false;
+                };
+
+                if !x.eq_ignore_ascii_case(y) {
+                    return false;
+                }
+
+                a = xs;
+                b = ys;
+            }
+        }
+    }
+}
+
+#[total]
+pub fn has(input: &[u8], wanted: u8) -> bool
+    ensures { result ≡ specs.contains wanted input.now }
+{
+    for &b in input {
+        if b == wanted {
+            return true;
+        }
+    }
+    false
+}
+
+#[total]
+fn split_around(bytes: &[u8], index: usize) -> (&[u8], &[u8])
+    requires { index < length bytes.now }
+    ensures before { result.0.now ≡ take index bytes.now }
+    ensures after { result.1.now ≡ drop 1 (drop index bytes.now) }
+{
+    let (before, rest) = bytes.split_at(index);
+    (before, rest.split_at(1).1)
+}
+
+/// Split at the first occurrence, omitting the separator.
+///
+/// The last two success facts allow a caller to recover the slice
+/// that starts at the separator, including the separator itself.
+#[total]
+pub fn cut(bytes: &[u8], wanted: u8) -> Option<(&[u8], &[u8])>
+    ensures {
+        elim result [
+          | Some it ↦
+              (specs.split wanted bytes.now
+                ≡ (it.0.now, Some it.1.now))
+              × (length it.0.now ≤ length bytes.now)
+              × (drop (length it.0.now) bytes.now
+                ≡ wanted ∷ it.1.now)
+          | None ↦
+              specs.split wanted bytes.now ≡ (bytes.now, None)
+        ]
+    }
+{
+    Some(split_around(bytes, find_byte(wanted, bytes)?))
+}
+
+/// Return an optional suffix. An empty present suffix is retained.
+#[total]
+pub fn divide(input: &[u8], wanted: u8) -> (&[u8], Option<&[u8]>)
+    ensures left {
+        result.0.now ≡ (specs.split wanted input.now).0
+    }
+    ensures right {
+        specs.seen result.1 ≡ (specs.split wanted input.now).1
+    }
+{
+    match cut(input, wanted) {
+        None => (input, None),
+        Some((before, after)) => (before, Some(after)),
+    }
+}
+
+/// Split the authority from the path, preserving the first slash.
+#[total]
+pub fn path(input: &[u8]) -> (&[u8], &[u8])
+    ensures authority {
+        result.0.now ≡ (specs.split 47 input.now).0
+    }
+    ensures path {
+        result.1.now ≡ specs.path_of (specs.split 47 input.now).1
+    }
+{
+    match cut(input, b'/') {
+        None => (input, b"/"),
+        Some((authority, _)) => {
+            let path = input.split_at(authority.len()).1;
+            (authority, path)
+        }
+    }
+}

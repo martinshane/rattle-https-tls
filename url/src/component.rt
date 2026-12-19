@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Validate path and query bytes without decoding them.
+//!
+//! The escape-state approach is adapted from
+//! martinshane/rattle-web http/src/query.rt.
+
+use crate::scan;
+
+#[total]
+fn ordinary(query: bool, b: u8) -> bool
+    ensures { result ≡ specs.ordinary query b }
+{
+    b.is_ascii_alphanumeric()
+        || scan::has(b"-._~!$&'()*+,;=:@/", b)
+        || (query && b == b'?')
+}
+
+#[total]
+fn allowed(query: bool, pending: u8, b: u8) -> bool
+    ensures { result ≡ specs.allowed query pending b }
+{
+    if pending == 0 {
+        b == b'%' || ordinary(query, b)
+    } else {
+        b.is_ascii_hexdigit()
+    }
+}
+
+#[total]
+fn next_pending(pending: u8, b: u8) -> u8
+    ensures { result ≡ specs.next_pending pending b }
+{
+    if pending == 0 {
+        if b == b'%' { 2 } else { 0 }
+    } else {
+        pending - 1
+    }
+}
+
+/// Validate the complete component. Preserve its original bytes.
+#[total]
+fn chars(query: bool, input: &[u8]) -> bool
+    ensures { result ≡ specs.chars query 0 input.now }
+{
+    let mut pending = 0u8;
+
+    for &b in input {
+        if !allowed(query, pending, b) {
+            return false;
+        }
+
+        pending = next_pending(pending, b);
+    }
+
+    pending == 0
+}
+
+#[total]
+pub fn path(input: &[u8]) -> bool
+    ensures { result ≡ specs.valid_path input.now }
+{
+    scan::prefix(input, b"/") && chars(false, input)
+}
+
+/// The complete target includes the question mark when present.
+/// Establish small individual bounds before adding lengths.
+#[total]
+pub fn query(path: &[u8], input: Option<&[u8]>) -> bool
+    ensures { result ≡ specs.query_ok path.now (specs.seen input) }
+{
+    if path.len() > 2048 {
+        return false;
+    }
+
+    match input {
+        None => true,
+        Some(q) => {
+            if q.len() >= 2048 {
+                return false;
+            }
+
+            path.len() + 1 + q.len() <= 2048 && chars(true, q)
+        }
+    }
+}

@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Adapted from martinshane/rattle-web http/proofs/Lib.antt.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Scanning
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, is_nil
+from Rattle.core.specs.Lemmas.Traits.CmpLists use nat_eq_is_eqb
+from Rattle.core.specs.Sequences.Search use starts_with
+
+from Rattle.url.crate.needs use
+    scan-cut-needs,
+    scan-prefix-returns-goal
+
+from Rattle.url.crate.proofs.Scanning use
+    absent, present, empty_eq, same_name_empty
+
+from Rattle.url.specs use
+    Bytes, split
+
+from Rattle.std.specs.System.Path.Lemmas use
+    around, lacks_all, lacks_before
+
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, [],
+    drop, eqb, false, length, refl, take, true, ℕ,
+    ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+from native.List use drop_left, lengths
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, empty_eq, is_nil)
+
+pub ruleset scan-same_name-default_tactic =
+    (auto, is_nil, empty_eq, same_name_empty)
+
+-- Equality on u8 agrees with native eqb.
+
+pub scan-prefix-returns {𝓁} :
+    scan-prefix-returns-goal {𝓁}
+scan-prefix-returns it =
+    it.starts_with.ensures.value
+    ∙ ap (λ (f : ℕ → ℕ → Bool).
+        starts_with f it.args.input.now it.args.needle.now)
+        nat_eq_is_eqb
+
+-- Exact first-delimiter split.
+--
+-- Recovering drop (length before) is necessary because a URL path
+-- includes the slash that terminates the authority.
+
+pub scan-cut {𝓁} : scan-cut-needs {𝓁}
+scan-cut = record {
+  returns-in_err-find_byte = λ it.
+      absent it.args.wanted it.args.bytes.now
+        (lacks_all it.args.wanted it.args.bytes.now
+          (rw it.in_err-find_byte.is at it.find_byte.ensures.value));
+
+  split_around-requires = λ it.
+      at_bound it.args.bytes.now _
+        (rw it.in_ok-find_byte.is at it.find_byte.ensures.value).1;
+
+  returns = λ it.
+      let (_, found, lacks) =
+            rw it.in_ok-find_byte.is at it.find_byte.ensures.value in
+      let bs = it.args.bytes.now in
+      let b = it.args.wanted in
+      let i = it.in_ok-find_byte.field-0 in
+      let front = take i bs in
+      let tail = drop 1 (drop i bs) in
+      let decomposition = around bs i b found in
+      let hit = present b front tail
+            (lacks_before b bs i lacks) in
+      let fits : length front ≤ length bs =
+            grind only lengths in
+      let retained : drop (length front) bs ≡ b ∷ tail =
+            ap (λ (xs : Bytes). drop (length front) xs)
+              decomposition
+            ∙ drop_left front (b ∷ tail) in
+      rw (it.split_around.ensures.before, it.split_around.ensures.after)
+        (ap (split b) decomposition ∙ hit,
+          fits,
+          retained);
+}

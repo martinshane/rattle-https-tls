@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A bounded, DNS-only HTTPS URL parser.
+//!
+//! Every returned component borrows the original input, except that
+//! an omitted path uses the static byte string "/". No component is
+//! percent-decoded or otherwise normalized.
+//!
+//! The private invariant ties the host and port to the authority.
+//! The public model describes the original authority, effective port,
+//! normalized path and optional raw query.
+
+#![targets("x86_64-linux")]
+
+mod scan;
+mod fields;
+mod component;
+
+#[cfg(test)]
+mod tests;
+
+use std::marker::Model;
+
+#[derive(Drop)]
+pub struct Url<'a> {
+    authority: &'a [u8],
+    host: &'a [u8],
+    port: u16,
+    path: &'a [u8],
+    query: Option<&'a [u8]>,
+
+    ghost valid: {
+        specs.ValidParts
+          (specs.pack authority.now host.now port path.now
+            (specs.seen query))
+    },
+}
+
+impl<'a> Model for Url<'a> {
+    ghost Value = { specs.Parts };
+
+    ghost Url = {
+        λ authority host port path query.
+            specs.pack authority.now host.now port path.now
+              (specs.seen query)
+    };
+}
+
+impl<'a> Url<'a> {
+    /// Original authority, including an explicit port when supplied.
+    #[total]
+    pub fn authority(&self) -> &'a [u8]
+        ensures same { result.now ≡ self.now.authority }
+        ensures valid { specs.ValidParts self.now }
+    {
+        self.authority
+    }
+
+    /// Original DNS hostname, excluding the port.
+    #[total]
+    pub fn host(&self) -> &'a [u8]
+        ensures same { result.now ≡ self.now.host }
+        ensures valid { specs.ValidParts self.now }
+    {
+        self.host
+    }
+
+    /// Effective TCP port, defaulting to 443.
+    #[total]
+    pub fn port(&self) -> u16
+        ensures same { result ≡ self.now.port }
+        ensures valid { specs.ValidParts self.now }
+    {
+        self.port
+    }
+
+    /// Origin-form path, always starting with a slash.
+    #[total]
+    pub fn path(&self) -> &'a [u8]
+        ensures same { result.now ≡ self.now.path }
+        ensures valid { specs.ValidParts self.now }
+    {
+        self.path
+    }
+
+    /// The original query bytes, excluding the question mark.
+    #[total]
+    pub fn query(&self) -> Option<&'a [u8]>
+        ensures same { specs.seen result ≡ self.now.query }
+        ensures valid { specs.ValidParts self.now }
+    {
+        self.query
+    }
+}
+
+#[total]
+fn checks(host: &[u8], path: &[u8], query: Option<&[u8]>) -> bool
+    ensures {
+        result ≡ specs.checks host.now path.now (specs.seen query)
+    }
+{
+    fields::hostname(host)
+        && component::path(path)
+        && component::query(path, query)
+}
+
+#[total]
+fn finish<'a>(
+    authority: &'a [u8],
+    path: &'a [u8],
+    query: Option<&'a [u8]>,
+) -> Option<Url<'a>>
+    ensures {
+        result ≡ specs.finish authority.now path.now (specs.seen query)
+    }
+{
+    let (host, digits) = scan::divide(authority, b':');
+    let port = fields::port(digits)?;
+
+    if !checks(host, path, query) {
+        return None;
+    }
+
+    Some(Url { authority, host, port, path, query })
+}
+
+#[total]
+fn body(input: &[u8]) -> Option<Url<'_>>
+    ensures { result ≡ specs.body input.now }
+{
+    let (before_query, query) = scan::divide(input, b'?');
+    let (authority, path) = scan::path(before_query);
+
+    finish(authority, path, query)
+}
+
+/// Parse exactly one complete HTTPS URL.
+///
+/// Reject malformed input, unsupported components and URLs longer
+/// than 2048 bytes. No UTF-8 assumption is made about the input.
+#[total]
+pub fn parse_bytes(input: &[u8]) -> Option<Url<'_>>
+    ensures { result ≡ specs.parse_url input.now }
+{
+    if input.len() < 8 || input.len() > 2048 {
+        return None;
+    }
+
+    let (scheme, rest) = input.split_at(8);
+
+    if !scan::same_name(scheme, b"https://") {
+        return None;
+    }
+
+    body(rest)
+}
+
+/// Parse the UTF-8 bytes of a string with the same URL grammar.
+#[total]
+pub fn parse(text: &str) -> Option<Url<'_>>
+    ensures { result ≡ specs.parse_url text.now }
+{
+    parse_bytes(text.as_bytes())
+}

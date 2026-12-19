@@ -1,0 +1,289 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Independent decomposition grammar for the restricted HTTPS profile.
+--
+-- This file is owned by the url package but compiled as the Grammar
+-- module of the separate url_grammar library.
+--
+-- A split is specified by concatenation and delimiter exclusion.
+-- A successful grammar witness describes every input byte.
+
+from Rattle.url.specs use
+    Bytes, Pieces, Parts,
+    same_name, split, push, suffix, path_of,
+    valid_port, decimal, port_of, checks, pack,
+    emit, with_host, finish, with_path, with_query, body,
+    header, parse_url
+
+from Rattle.url.specs.Safety use
+    Found, emit_sound, emit_back, gate_sound
+
+from Rattle.std.specs.System.Path.Parts use Lacks
+
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, [],
+    cond, drop, eqb, false, leb, length,
+    refl, take, true, ℕ,
+    ◌&&◌, ◌++◌, ◌∷◌,
+    ◌≡◌, ◌↔◌, ◌≤◌
+
+from native.Bool use
+    eqb-eq-true_iff, eqb-eq-false_iff,
+    leb-eq-true_iff
+
+from native.List use
+    lengths,
+    length-take_of_le,
+    take-append-drop,
+    take_left, drop_left
+
+from std.Bool use and-eq-true_iff
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+from text.TextBytes use bytes
+
+-- ---- Declarative grammar
+
+abbrev pub Split :
+    ℕ → Bytes → Bytes → Option Bytes → Type 0
+Split k xs front rest =
+    Lacks k front
+    × (xs ≡ front ++ suffix k rest)
+
+-- The absence of a port selects 443. A supplied decimal port
+-- must pass the canonical spelling and numerical bounds.
+
+abbrev pub Port : Option Bytes → ℕ → Type 0
+Port None n = n ≡ 443
+Port (Some ds) n =
+    (valid_port ds ≡ true)
+    × (n ≡ decimal 0 ds)
+
+-- An exact decomposition after the scheme.
+--
+-- before_query contains the authority and optional raw path.
+-- path_tail omits the leading slash if one occurred.
+-- digits omits the introducing colon if one occurred.
+
+abbrev pub Components : Bytes → Parts → Type 0
+Components rest u =
+    (before_query : Bytes)
+    × (q : Option Bytes)
+    × (a : Bytes)
+    × (path_tail : Option Bytes)
+    × (h : Bytes)
+    × (digits : Option Bytes)
+    × Split 63 rest before_query q
+    × Split 47 before_query a path_tail
+    × Split 58 a h digits
+    × Port digits u.port
+    × (checks h (path_of path_tail) q ≡ true)
+    × (u ≡ pack a h u.port (path_of path_tail) q)
+
+abbrev pub Intro : Bytes → Bytes → Bytes → Type 0
+Intro xs scheme rest =
+    (xs ≡ scheme ++ rest)
+    × (length scheme ≡ 8)
+    × (length xs ≤ 2048)
+    × (same_name scheme (bytes "https://") ≡ true)
+
+abbrev pub Accepts : Bytes → Parts → Type 0
+Accepts xs u =
+    (scheme : Bytes)
+    × (rest : Bytes)
+    × Intro xs scheme rest
+    × Components rest u
+
+-- ---- A first split satisfies exactly its decomposition grammar.
+
+abbrev Fits : ℕ → Bytes → Pieces → Type 0
+Fits k xs p = Split k xs p.0 p.1
+
+step :
+    (k x : ℕ) (xs : Bytes) (p : Pieces)
+    → Fits k xs p
+    → (test : Bool)
+    → eqb x k ≡ test
+    → Fits k (x ∷ xs)
+        (cond test ([], Some xs) (push x p))
+step k x xs _ _ true e =
+    (tt, ap (λ b. b ∷ xs) ((eqb-eq-true_iff x k).0 e))
+step k x _ _ h false e =
+    (((eqb-eq-false_iff x k).0 e, h.0),
+     ap (λ ys. x ∷ ys) h.1)
+
+split_sound :
+    (k : ℕ) (xs : Bytes)
+    → Fits k xs (split k xs)
+split_sound _ [] = (tt, refl)
+split_sound k (x ∷ xs) =
+    step k x xs (split k xs)
+      (split_sound k xs) (eqb x k) refl
+
+split_back :
+    (k : ℕ) (a : Bytes) (q : Option Bytes)
+    → Lacks k a
+    → split k (a ++ suffix k q) ≡ (a, q)
+split_back _ [] None _ = refl
+split_back k [] (Some ys) _ = grind_qf
+split_back k (x ∷ a) q h =
+    let tail = a ++ suffix k q in
+    ap (λ b. cond b ([], Some tail) (push x (split k tail)))
+      ((eqb-eq-false_iff x k).1 h.0)
+    ∙ ap (push x) (split_back k a q h.1)
+
+pub split_iff :
+    (k : ℕ) (xs a : Bytes) (q : Option Bytes)
+    → (split k xs ≡ (a, q)) ↔ Split k xs a q
+split_iff k xs a q =
+    (λ e. subst (Fits k xs) e (split_sound k xs),
+     λ h. ap (split k) h.1 ∙ split_back k a q h.0)
+
+-- ---- The port reader implements Port.
+
+port_sound :
+    (ds : Option Bytes) (n : ℕ)
+    → port_of ds ≡ Some n
+    → Port ds n
+port_sound None n e = grind only e
+port_sound (Some xs) n e = grind only e
+
+port_back :
+    (ds : Option Bytes) (n : ℕ)
+    → Port ds n
+    → port_of ds ≡ Some n
+port_back None n e = grind only e
+port_back (Some xs) n e =
+    grind only (e.0, e.1)
+
+-- ---- Exact decomposition of the components.
+
+body_sound :
+    (rest : Bytes) (u : Parts)
+    → body rest ≡ Some u
+    → Components rest u
+body_sound rest u e =
+    let sq = split 63 rest in
+    let sp = split 47 sq.0 in
+    let hp = split 58 sp.0 in
+    let p = path_of sp.1 in
+    let end =
+        emit_sound sp.0 hp.0 p sq.1
+          (checks hp.0 p sq.1) (port_of hp.1) u e in
+    (sq.0, sq.1, sp.0, sp.1, hp.0, hp.1,
+      split_sound 63 rest,
+      split_sound 47 sq.0,
+      split_sound 58 sp.0,
+      port_sound hp.1 u.port end.0,
+      end.1,
+      end.2)
+
+body_back :
+    (rest : Bytes) (u : Parts)
+    → Components rest u
+    → body rest ≡ Some u
+body_back rest u c =
+    let (before_query, q, a, path_tail, h, digits,
+         query_split, path_split, host_split,
+         number, good, identifies) = c in
+    let p = path_of path_tail in
+    let sq =
+        (split_iff 63 rest before_query q).1 query_split in
+    let sp =
+        (split_iff 47 before_query a path_tail).1 path_split in
+    let hp =
+        (split_iff 58 a h digits).1 host_split in
+    let last :
+        Found a h p q (checks h p q) (port_of digits) u =
+          (port_back digits u.port number, good, identifies) in
+    ap with_query sq
+    ∙ ap (with_path q) sp
+    ∙ ap (with_host a p q) hp
+    ∙ emit_back a h p q
+        (checks h p q) (port_of digits) u last
+
+-- ---- Scheme and complete input length.
+
+intro_sound :
+    (xs : Bytes)
+    → header xs ≡ true
+    → Intro xs (take 8 xs) (drop 8 xs)
+intro_sound xs good =
+    let first =
+        (and-eq-true_iff
+          (leb 8 (length xs) && leb (length xs) 2048)
+          (same_name (take 8 xs) (bytes "https://"))).0 good in
+    let sizes =
+        (and-eq-true_iff
+          (leb 8 (length xs))
+          (leb (length xs) 2048)).0 first.0 in
+    let enough =
+        (leb-eq-true_iff 8 (length xs)).0 sizes.0 in
+    (sym (take-append-drop 8 xs),
+     length-take_of_le 8 xs enough,
+     (leb-eq-true_iff (length xs) 2048).0 sizes.1,
+     first.1)
+
+intro_back :
+    (xs scheme rest : Bytes)
+    → Intro xs scheme rest
+    → (header xs ≡ true)
+      × (drop 8 xs ≡ rest)
+intro_back xs scheme rest intro =
+    let front : take 8 xs ≡ scheme =
+        ap (take 8) intro.0
+        ∙ ap (λ n. take n (scheme ++ rest)) (sym intro.1)
+        ∙ take_left scheme rest in
+    let tail : drop 8 xs ≡ rest =
+        ap (drop 8) intro.0
+        ∙ ap (λ n. drop n (scheme ++ rest)) (sym intro.1)
+        ∙ drop_left scheme rest in
+    let enough : 8 ≤ length xs =
+        grind only (lengths, intro.0, intro.1) in
+    let low =
+        (leb-eq-true_iff 8 (length xs)).1 enough in
+    let high =
+        (leb-eq-true_iff (length xs) 2048).1 intro.2 in
+    let size_ok =
+        (and-eq-true_iff
+          (leb 8 (length xs))
+          (leb (length xs) 2048)).1 (low, high) in
+    let matches =
+        ap (λ s. same_name s (bytes "https://")) front
+        ∙ intro.3 in
+    ((and-eq-true_iff
+        (leb 8 (length xs) && leb (length xs) 2048)
+        (same_name (take 8 xs) (bytes "https://"))).1
+          (size_ok, matches),
+     tail)
+
+-- ---- Soundness and completeness.
+
+pub parse_sound :
+    (xs : Bytes) (u : Parts)
+    → parse_url xs ≡ Some u
+    → Accepts xs u
+parse_sound xs u e =
+    let result =
+        gate_sound (header xs) (body (drop 8 xs)) u e in
+    (take 8 xs,
+     drop 8 xs,
+     intro_sound xs result.0,
+     body_sound (drop 8 xs) u result.1)
+
+pub parse_complete :
+    (xs : Bytes) (u : Parts)
+    → Accepts xs u
+    → parse_url xs ≡ Some u
+parse_complete xs u accepted =
+    let (scheme, rest, intro, components) = accepted in
+    let start = intro_back xs scheme rest intro in
+    ap (λ b. cond b (body (drop 8 xs)) None) start.0
+    ∙ ap body start.1
+    ∙ body_back rest u components
+
+pub parse_exact :
+    (xs : Bytes) (u : Parts)
+    → (parse_url xs ≡ Some u) ↔ Accepts xs u
+parse_exact xs u =
+    (parse_sound xs u, parse_complete xs u)

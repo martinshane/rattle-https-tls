@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "url",
+    deps = ["@rattle//library/std"],
+    specs = [
+        "specs/Lib.antt",
+        "specs/Safety.antt",
+    ],
+)
+
+rattle_test(
+    name = "url_test",
+    size = "small",
+    crate = ":url",
+)
+
+# The independent grammar equivalence theorem is checked separately.
+exports_files(
+    ["specs/Grammar.antt"],
+    visibility = ["//url/grammar:__pkg__"],
+)

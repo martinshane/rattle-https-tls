@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "url_grammar",
+    deps = [
+        "//url:url",
+        "@rattle//library/std",
+    ],
+    specs = [
+        "specs/Lib.antt",
+        "//url:specs/Grammar.antt",
+    ],
+)

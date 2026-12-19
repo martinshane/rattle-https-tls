@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The independent HTTPS URL grammar and its equivalence theorem.
+//! All definitions and proofs are in the AnTT specification files.

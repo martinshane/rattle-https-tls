@@ -1,0 +1,322 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Structural facts about the executable HTTPS URL specification.
+-- These statements do not depend on the implementation's loop
+-- invariants or on the incoming bytes being valid UTF-8.
+
+from Rattle.url.specs use
+    Bytes, Parts, Pieces,
+    host_byte, label_step, next_width, next_alpha, labels,
+    hostname, decimal, valid_port, port_of,
+    ordinary, allowed, next_pending, chars,
+    valid_path, query_chars, query_suffix, query_ok,
+    target, checks, ValidParts, pack,
+    split, path_of, emit, with_host, finish,
+    with_path, with_query, body, header, parse_url
+
+from Rattle.core.specs.Sequences.Search use starts_with
+from Rattle.core.specs.Text.Char use is_ascii_hexdigit
+from Rattle.std.specs.System.Path.Parts use Lacks
+
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, [],
+    cond, drop, eqb, false, leb, length, ltb,
+    refl, true, ℕ,
+    ◌&&◌, ◌||◌, ◌++◌, ◌∷◌, ◌+◌,
+    ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌
+
+from native.Bool use leb-eq-true_iff, ltb-eq-true_iff
+from native.List use length-append
+from std.Bool use and-eq-true_iff, true≢false
+from std.Option use none-ne-some, some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Successful construction
+
+-- These three facts also support the separate grammar theorem.
+
+abbrev pub Found :
+    Bytes → Bytes → Bytes → Option Bytes
+    → Bool → Option ℕ → Parts → Type 0
+Found a h p q good number u =
+    (number ≡ Some u.port)
+    × (good ≡ true)
+    × (u ≡ pack a h u.port p q)
+
+pub emit_sound :
+    (a h p : Bytes) (q : Option Bytes)
+    (good : Bool) (number : Option ℕ) (u : Parts)
+    → emit a h p q good number ≡ Some u
+    → Found a h p q good number u
+emit_sound _ _ _ _ _ None u e =
+    absurd (none-ne-some u e)
+emit_sound _ _ _ _ false (Some _) u e =
+    absurd (none-ne-some u e)
+emit_sound a h p q true (Some n) u e =
+    subst (Found a h p q true (Some n))
+      (some-injective (pack a h n p q) u e)
+      (refl, refl, refl)
+
+pub emit_back :
+    (a h p : Bytes) (q : Option Bytes)
+    (good : Bool) (number : Option ℕ) (u : Parts)
+    → Found a h p q good number u
+    → emit a h p q good number ≡ Some u
+emit_back a h p q good number u f =
+    ap (emit a h p q good) f.0
+    ∙ ap (λ b. emit a h p q b (Some u.port)) f.1
+    ∙ ap Some (sym f.2)
+
+pub finish_valid :
+    (a p : Bytes) (q : Option Bytes) (u : Parts)
+    → finish a p q ≡ Some u
+    → ValidParts u
+finish_valid a p q u e =
+    let hp = split 58 a in
+    let f = emit_sound a hp.0 p q
+        (checks hp.0 p q) (port_of hp.1) u e in
+    let v : ValidParts (pack a hp.0 u.port p q) =
+        (refl, f.0, f.1) in
+    subst ValidParts (sym f.2) v
+
+pub gate_sound :
+    (b : Bool) (r : Option Parts) (u : Parts)
+    → cond b r None ≡ Some u
+    → (b ≡ true) × (r ≡ Some u)
+gate_sound true _ _ e = (refl, e)
+gate_sound false _ u e = absurd (none-ne-some u e)
+
+pub parse_valid :
+    (xs : Bytes) (u : Parts)
+    → parse_url xs ≡ Some u
+    → ValidParts u
+parse_valid xs u e =
+    let rest = drop 8 xs in
+    let hit = gate_sound (header xs) (body rest) u e in
+    let sq = split 63 rest in
+    let sp = split 47 sq.0 in
+    finish_valid sp.0 (path_of sp.1) sq.1 u hit.1
+
+-- ---- Byte exclusion
+
+different :
+    (f : ℕ → Bool) (x k : ℕ)
+    → f x ≡ true
+    → f k ≡ false
+    → x ≢ k
+different f x k hit miss same =
+    true≢false (sym hit ∙ ap f same ∙ miss)
+
+both :
+    (k : ℕ) (xs ys : Bytes)
+    → Lacks k xs
+    → Lacks k ys
+    → Lacks k (xs ++ ys)
+both _ [] _ _ right = right
+both k (_ ∷ xs) ys left right =
+    (left.0, both k xs ys left.1 right)
+
+-- Every byte visited by the DNS automaton passes host_byte.
+
+labels_clear :
+    (k width : ℕ) (dash alpha : Bool) (xs : Bytes)
+    → host_byte k ≡ false
+    → labels width dash alpha xs ≡ true
+    → Lacks k xs
+labels_clear _ _ _ _ [] _ _ = tt
+labels_clear k width dash alpha (b ∷ xs) forbidden ok =
+    let later =
+        labels (next_width width b) (eqb b 45)
+          (next_alpha width alpha b) xs in
+    let first =
+        (and-eq-true_iff (host_byte b)
+          (label_step width dash b && later)).0 ok in
+    let second =
+        (and-eq-true_iff (label_step width dash b) later).0
+          first.1 in
+    (different host_byte b k first.0 forbidden,
+     labels_clear k (next_width width b) (eqb b 45)
+       (next_alpha width alpha b) xs forbidden second.1)
+
+-- A byte may occur in a component only as an ordinary byte,
+-- a percent sign, or a hexadecimal digit.
+
+reject_both :
+    (test a b : Bool)
+    → a ≡ false
+    → b ≡ false
+    → cond test a b ≡ false
+reject_both true _ _ left _ = left
+reject_both false _ _ _ right = right
+
+allowed_clear :
+    (q : Bool) (pending k : ℕ)
+    → eqb k 37 ≡ false
+    → ordinary q k ≡ false
+    → is_ascii_hexdigit k ≡ false
+    → allowed q pending k ≡ false
+allowed_clear q pending k percent plain hex =
+    reject_both (eqb pending 0)
+      (eqb k 37 || ordinary q k)
+      (is_ascii_hexdigit k)
+      (grind only (percent, plain))
+      hex
+
+chars_clear :
+    (k : ℕ) (q : Bool) (pending : ℕ) (xs : Bytes)
+    → eqb k 37 ≡ false
+    → ordinary q k ≡ false
+    → is_ascii_hexdigit k ≡ false
+    → chars q pending xs ≡ true
+    → Lacks k xs
+chars_clear _ _ _ [] _ _ _ _ = tt
+chars_clear k q pending (b ∷ xs) percent plain hex ok =
+    let first =
+        (and-eq-true_iff
+          (allowed q pending b)
+          (chars q (next_pending pending b) xs)).0 ok in
+    (different (allowed q pending) b k first.0
+       (allowed_clear q pending k percent plain hex),
+     chars_clear k q (next_pending pending b) xs
+       percent plain hex first.1)
+
+query_clear :
+    (k : ℕ) (q : Option Bytes)
+    → 63 ≢ k
+    → eqb k 37 ≡ false
+    → ordinary true k ≡ false
+    → is_ascii_hexdigit k ≡ false
+    → query_chars q ≡ true
+    → Lacks k (query_suffix q)
+query_clear _ None _ _ _ _ _ = tt
+query_clear k (Some xs) question percent plain hex ok =
+    (question, chars_clear k true 0 xs percent plain hex ok)
+
+target_clear :
+    (k : ℕ) (u : Parts)
+    → 63 ≢ k
+    → eqb k 37 ≡ false
+    → ordinary false k ≡ false
+    → ordinary true k ≡ false
+    → is_ascii_hexdigit k ≡ false
+    → chars false 0 u.path ≡ true
+    → query_chars u.query ≡ true
+    → Lacks k (target u)
+target_clear k u question percent path_byte query_byte hex path_ok query_good =
+    both k u.path (query_suffix u.query)
+      (chars_clear k false 0 u.path percent path_byte hex path_ok)
+      (query_clear k u.query question percent query_byte hex query_good)
+
+-- ---- Structural safety
+
+abbrev pub Clean : Bytes → Type 0
+Clean xs =
+    Lacks 0 xs
+    × Lacks 10 xs
+    × Lacks 13 xs
+    × Lacks 32 xs
+
+pub record Safe (u : Parts) : Type 0 where
+  pub host_nonempty : 0 < length u.host
+  pub host_bound : length u.host ≤ 253
+  pub port_nonzero : 0 < u.port
+  pub port_bound : u.port ≤ 65535
+  pub host_clean : Clean u.host
+  pub target_slash : starts_with eqb (target u) [ 47 ] ≡ true
+  pub target_bound : length (target u) ≤ 2048
+  pub target_clean : Clean (target u)
+
+lead :
+    (xs ys : Bytes)
+    → starts_with eqb xs [ 47 ] ≡ true
+    → starts_with eqb (xs ++ ys) [ 47 ] ≡ true
+lead [] _ impossible = absurd (grind only impossible)
+lead (_ ∷ _) _ ok = ok
+
+pub port_bounds :
+    (ds : Option Bytes) (n : ℕ)
+    → port_of ds ≡ Some n
+    → (0 < n) × (n ≤ 65535)
+port_bounds None n e = grind only e
+port_bounds (Some xs) n e = grind only e
+
+pub host_clean :
+    (xs : Bytes)
+    → labels 0 false false xs ≡ true
+    → Clean xs
+host_clean xs ok =
+    (labels_clear 0 0 false false xs refl ok,
+     labels_clear 10 0 false false xs refl ok,
+     labels_clear 13 0 false false xs refl ok,
+     labels_clear 32 0 false false xs refl ok)
+
+pub target_clean :
+    (u : Parts)
+    → chars false 0 u.path ≡ true
+    → query_chars u.query ≡ true
+    → Clean (target u)
+target_clean u path_ok query_good =
+    (target_clear 0 u (λ e. absurd (omega only e))
+       refl refl refl refl path_ok query_good,
+     target_clear 10 u (λ e. absurd (omega only e))
+       refl refl refl refl path_ok query_good,
+     target_clear 13 u (λ e. absurd (omega only e))
+       refl refl refl refl path_ok query_good,
+     target_clear 32 u (λ e. absurd (omega only e))
+       refl refl refl refl path_ok query_good)
+
+pub valid_safe :
+    (u : Parts)
+    → ValidParts u
+    → Safe u
+valid_safe u valid =
+    let checked =
+        (and-eq-true_iff (hostname u.host)
+          (valid_path u.path && query_ok u.path u.query)).0
+          valid.2 in
+    let host =
+        (and-eq-true_iff
+          (ltb 0 (length u.host) && leb (length u.host) 253)
+          (labels 0 false false u.host)).0 checked.0 in
+    let bounds =
+        (and-eq-true_iff
+          (ltb 0 (length u.host))
+          (leb (length u.host) 253)).0 host.0 in
+    let components =
+        (and-eq-true_iff
+          (valid_path u.path)
+          (query_ok u.path u.query)).0 checked.1 in
+    let path =
+        (and-eq-true_iff
+          (starts_with eqb u.path [ 47 ])
+          (chars false 0 u.path)).0 components.0 in
+    let query =
+        (and-eq-true_iff
+          (leb (length u.path + length (query_suffix u.query)) 2048)
+          (query_chars u.query)).0 components.1 in
+    let port =
+        port_bounds (split 58 u.authority).1 u.port valid.1 in
+    let fits =
+        (leb-eq-true_iff
+          (length u.path + length (query_suffix u.query)) 2048).0
+          query.0 in
+    record {
+      host_nonempty =
+          (ltb-eq-true_iff 0 (length u.host)).0 bounds.0;
+      host_bound =
+          (leb-eq-true_iff (length u.host) 253).0 bounds.1;
+      port_nonzero = port.0;
+      port_bound = port.1;
+      host_clean = host_clean u.host host.1;
+      target_slash = lead u.path (query_suffix u.query) path.0;
+      target_bound =
+          rw (length-append u.path (query_suffix u.query)) fits;
+      target_clean = target_clean u path.1 query.1;
+    }
+
+pub parse_safe :
+    (xs : Bytes) (u : Parts)
+    → parse_url xs ≡ Some u
+    → Safe u
+parse_safe xs u e =
+    valid_safe u (parse_valid xs u e)
