@@ -53,48 +53,60 @@ and [FFI documentation](https://github.com/anthropics/rattle/blob/3237c149/rattl
 
 ### `url`: restricted `https://` URL parser
 
-`url::parse(&str)` / `url::parse_bytes(&[u8])` return `Option<Url>` and accept a deliberately small profile:
-scheme `https` (any case), an ASCII DNS hostname (labels of 1–63 bytes,
-total at most 253, last label starting with a letter), an optional
-decimal port 1–65535 with no leading zeros (default 443), and a raw path
-and query of RFC 3986 characters with well-formed `%XX` escapes, at most
-2048 bytes together. It rejects userinfo, fragments, IP literals (IPv4
-and IPv6), IDNA/non-ASCII hosts, empty ports, and any control or space
-byte. Path and query bytes are returned unchanged, not decoded.
+`url::parse(&str)` and `url::parse_bytes(&[u8])` return `Option<Url>`.
+The **entire input** is limited to 2,048 bytes, including `https://`.
+
+- The scheme is case-insensitive. The ASCII hostname is 1–253 bytes long,
+  with labels of 1–63 bytes. The last label must start with a letter.
+  Non-ASCII host bytes are rejected. The parser checks ASCII `xn--` labels
+  [like other labels](url/src/fields.rt#L10-L62), without IDNA conversion
+  or validation. See the [accepted example](url/src/tests.rt#L93).
+- The default port is 443. An explicit port must be decimal, from 1 to
+  65535, with no leading zeros. An empty port is invalid.
+- A missing path becomes `/`. Explicit paths and queries keep their raw
+  bytes, including well-formed `%XX` escapes. The parser does not decode
+  them. It distinguishes an absent query from an empty query (`?`).
+- Userinfo, fragments, IP literals, raw control bytes and spaces are rejected.
 
 What the compiler checked (upstream rev `3237c149`, `--define=checked=off`):
 
-- **Exact result.** Every function's result equals an executable AnTT
-  reference specification (`url/specs/Lib.antt`), and the library has no
-  panics or undefined behavior. `bazel build //url:url` passes.
+- **Exact result.** The [parser's return contract](url/src/lib.rt#L142-L144)
+  matches the [executable AnTT specification](url/specs/Lib.antt).
+  `bazel build //url:url` passes.
 - **Independent safety theorem** (`url/specs/Safety.antt`, `parse_safe`):
   for any accepted URL, the host is 1–253 bytes, the port is 1–65535, the
   request target starts with `/` and is at most 2048 bytes, and neither
-  the host nor the target contains a NUL, CR, LF or space byte, so neither
-  can split or inject a header line.
+  the host nor the raw target contains a NUL, CR, LF or space byte.
+  This property applies before any decoding by the caller.
 - **Independent grammar** (`url/specs/Grammar.antt`, separate target
   `//url/grammar:url_grammar`): the parser accepts an input exactly when a
   concatenation-based decomposition grammar describes every byte of it
   (soundness and completeness).
-- **Tests and mutations.** 12 test functions over 125 catalog inputs
-  pass (`bazel test //url:url_test`). Eight deliberate bugs, including a
+- **Tests and mutations.** All 12 test functions passed (`bazel test
+  //url:url_test`). The 125 byte-input cases include 117 literals and
+  eight generated boundary cases. Eight deliberate changes, including a
   coordinated change to both code and reference that lets CR through, are
   each rejected by a named proof goal: see [MUTATIONS.md](MUTATIONS.md).
 
-The `url` crate has no foreign code, so Rattle's backend theorem applies
-to it under the assumptions in Rattle's threat model.
+These are library proofs about Rattle's intermediate representation (MIR).
+The `url` crate has no foreign code, but a library build alone does not
+establish an executable-level guarantee. That requires a verified whole
+program under [Rattle's threat model](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md#L57).
 
 ### How the AI collaboration was checked
 
-The plan, Rattle code and proofs were written with two AI agents (Claude
-and OpenAI Codex) and checked against the compiler, not taken on trust.
-One concrete example: Codex's first test catalog listed the valid URL
-`https://example.com/` as one that must be rejected. An independent
-Python grammar (`tests/fixtures/urls.py`) flagged it before any build;
-the case was replaced with `https://example.com:/` (an empty explicit
-port), which the checker and the Rattle tests both reject. The Python
-script checks the test expectations only; the parser itself is checked
-by the Rattle proofs above.
+Shane Martin chose HTTPS as the next project in this Rattle series.
+Claude and Codex contributed to the design, code, proofs and tests.
+
+The first generated test file incorrectly rejected `https://example.com/`.
+Codex noted the correction outside the code block. Extracting the file
+missed that note, but the [Python reference](tests/fixtures/urls.py)
+flagged the mismatch. The corrected test rejects `https://example.com:/`
+instead: the colon introduces a port with no digits.
+
+Run `python3 -B tests/fixtures/urls.py` to check the expected answers.
+That command does not execute the Rattle parser. The Rattle test target
+and proof builds above check the implementation.
 
 ## Milestones
 
@@ -121,7 +133,7 @@ on Apple Silicon. Run it with Bash as root inside the VM. It pins the
 upstream Rattle revision and checksums the rustup and Bazelisk installers.
 Rosetta compatibility and build time remain unconfirmed.
 
-The current VM runs Linux 7.2.12-orbstack. Rosetta executes AVX2
+The experimental VM ran Linux 7.2.12-orbstack. Rosetta executed AVX2
 instructions despite `/proc/cpuinfo` omitting the AVX2 flag.
 Compatibility with Rattle's full machine model, which assumes x86-64-v3
 and Linux 6.18 behavior, remains unconfirmed.
