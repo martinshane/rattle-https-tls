@@ -1,0 +1,42 @@
+[
+  ["B01", [
+    ["json/src/lookup.rt", "scan::same(decoded.as_bytes(), key)", "scan::same(raw, key)"]
+  ]],
+  ["B02", [
+    ["json/src/lookup.rt", "Atom::Flag(b) => Some(b)", "Atom::Flag(b) => Some(!b)"]
+  ]],
+  ["B03", [
+    ["json/src/lookup.rt", "    first(values)", "    first(tail)"]
+  ]],
+  ["B04", [
+    ["json/src/lookup.rt", "Seen::Missing => Seen::Once(value)", "Seen::Missing => Seen::Missing"]
+  ]],
+  ["B05", [
+    ["json/src/lookup.rt", "Seen::Many => Seen::Many", "Seen::Many => Seen::Once(value)"]
+  ]],
+  ["B06", [
+    ["json/src/lookup.rt", "Seen::Once(value) => value", "Seen::Once(value) => None"]
+  ]],
+  ["B07", [
+    ["json/src/lookup.rt", "if ready && depth == 1", "if ready && depth <= 2"]
+  ]],
+  ["B08", [
+    ["json/src/lookup.rt", "if ready && depth == 1", "if depth == 1"]
+  ]],
+  ["B09", [
+    ["json/src/lookup.rt", "if depth < 64", "if depth < 63"]
+  ]],
+  ["B10", [
+    ["json/src/lookup.rt", "return depth.saturating_sub(1);", "return depth.saturating_sub(2);"]
+  ]],
+  ["B11", [
+    ["json/src/lookup.rt", "ready = mark(kind, b',');", "ready = mark(kind, b':');"]
+  ]],
+  ["B12", [
+    ["json/src/lookup.rt", "if !mark(root.kind, b'{')", "if !mark(root.kind, b'[')"]
+  ]],
+  ["B13", [
+    ["json/src/lookup.rt", "Seen::Once(_) => Seen::Many,", "Seen::Once(old) => Seen::Once(old),"],
+    ["json/specs/Lookup.antt", "note (Once _) _ = Many", "note (Once old) _ = Once old"]
+  ]]
+]

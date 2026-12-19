@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::lookup_bool;
+
+fn hit(raw: &[u8], expected: bool) {
+    assert!(lookup_bool(raw, "merged").unwrap() == expected);
+}
+
+fn miss(raw: &[u8]) {
+    assert!(lookup_bool(raw, "merged").is_none());
+}
+
+#[test]
+fn literal_catalog() {
+    // BEGIN JSON LOOKUP CATALOG
+    hit(b"{\"merged\":true}", true);
+    hit(b"{\"mer\\u0067ed\":false}", false);
+    hit(b"{\"merged\":false,\"other\":true}", false);
+    hit(b"{\"nested\":[{\"merged\":false}],\"merged\":true}", true);
+    hit(b"{\"merged\":false,\"nested\":{\"merged\":true}}", false);
+    hit(b" \t{\"merge\":1,\"mergedx\":0,\"merged\":true}\r\n", true);
+    hit(b"{\"x\":1,\"x\":2,\"merged\":true}", true);
+    hit(b"{\"a\":\"merged\",\"merged\":false,\"b\":\"merged\"}", false);
+    hit(b"{\"a\":[0,\"merged\",true],\"merged\":true}", true);
+    miss(b"{\"nested\":{\"merged\":true}}");
+    miss(b"{\"merged\":true,\"merged\":true}");
+    miss(b"{\"merged\":true,\"mer\\u0067ed\":null}");
+    miss(b"{\"merged\":true,\"mer\\u0067ed\":false}");
+    miss(b"{\"merged\":[],\"merged\":false}");
+    miss(b"{\"merged\":false,\"merged\":{},\"merged\":true}");
+    miss(b"{\"merged\":\"true\"}");
+    miss(b"{\"merged\":1}");
+    miss(b"{\"merged\":null}");
+    miss(b"{\"merged\":{\"merged\":true}}");
+    miss(b"{\"merge\":true,\"mergedx\":false,\"Merged\":true}");
+    miss(b"{\"text\":\"merged\",\"other\":true}");
+    miss(b"{}");
+    miss(b"[{\"merged\":true}]");
+    miss(b"[0,\"merged\",true]");
+    miss(b"true");
+    miss(b"{\"merged\":true} garbage");
+    miss(b"{\"merged\":true,\"broken\":[0,]}");
+    miss(b"{\"merged\":false}{}");
+    // END JSON LOOKUP CATALOG
+}
+
+#[test]
+fn key_arguments() {
+    assert!(lookup_bool(b"{\"\":true}", "").unwrap());
+    assert!(!lookup_bool(b"{\"a\\nb\":false}", "a\nb").unwrap());
+    assert!(lookup_bool(b"{\"\\u0061\":true}", "a").unwrap());
+    assert!(lookup_bool(b"{\"merged\":true}", "merge").is_none());
+    assert!(lookup_bool(b"{\"\\uD834\\uDD1E\":true}", "𝄞").unwrap());
+    assert!(lookup_bool(b"{\"\\u00e9\":true}", "é").unwrap());
+    assert!(lookup_bool(b"{\"e\\u0301\":true}", "é").is_none());
+}
+
+#[test]
+fn large_object() {
+    let mut raw = Vec::new();
+    raw.extend_from_bytes(b"{\"items\":[0");
+    for _ in 1..16384 {
+        raw.extend_from_bytes(b",0");
+    }
+    raw.extend_from_bytes(b"],\"merged\":false}");
+    hit(raw.as_slice(), false);
+}

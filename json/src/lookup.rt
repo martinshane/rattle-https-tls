@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Boolean lookup on an already validated token tape.
+
+use crate::{Atom, Kind, Token, parse, scan, strings};
+use std::marker::Model;
+
+ghost { use Rattle.json.specs.Lookup as model };
+
+#[derive(Clone, Copy)]
+enum Seen {
+    Missing,
+    Once(Option<bool>),
+    Many,
+}
+
+impl Model for Seen {
+    ghost Value = { model.Seen };
+    ghost Missing = { model.Missing };
+    ghost Once = { model.Once };
+    ghost Many = { model.Many };
+}
+
+#[total]
+fn matches(raw: &[u8], key: &[u8]) -> bool
+    ensures { result ≡ model.matches raw.now key.now }
+{
+    let Some(decoded) = strings::content(raw) else {
+        return false;
+    };
+    scan::same(decoded.as_bytes(), key)
+}
+
+#[total]
+fn flag(atom: Atom<'_>) -> Option<bool>
+    ensures { result ≡ model.flag atom }
+{
+    match atom {
+        Atom::Flag(b) => Some(b),
+        _ => None,
+    }
+}
+
+#[total]
+fn literal(kind: Kind<'_>) -> Option<bool>
+    ensures { result ≡ model.literal kind }
+{
+    match kind {
+        Kind::Primitive(a) => flag(a),
+        _ => None,
+    }
+}
+
+#[total]
+fn first(tokens: &[Token<'_>]) -> Option<bool>
+    ensures { result ≡ model.first tokens.now }
+{
+    let (token, _) = tokens.split_first()?;
+    literal(token.kind)
+}
+
+// At a root member name the following token is the colon.
+#[total]
+fn peek(tail: &[Token<'_>]) -> Option<bool>
+    ensures { result ≡ model.peek tail.now }
+{
+    let (_, values) = tail.split_first()?;
+    first(values)
+}
+
+// A non-Boolean match also occupies the unique slot.
+#[total]
+fn note(seen: Seen, value: Option<bool>) -> Seen
+    ensures { result ≡ model.note seen value }
+{
+    match seen {
+        Seen::Missing => Seen::Once(value),
+        Seen::Once(_) => Seen::Many,
+        Seen::Many => Seen::Many,
+    }
+}
+
+#[total]
+fn answer(seen: Seen) -> Option<bool>
+    ensures { result ≡ model.answer seen }
+{
+    match seen {
+        Seen::Once(value) => value,
+        _ => None,
+    }
+}
+
+#[total]
+fn visit(
+    key: &[u8],
+    depth: usize,
+    ready: bool,
+    kind: Kind<'_>,
+    tail: &[Token<'_>],
+    seen: Seen,
+) -> Seen
+    ensures {
+        result ≡ model.visit key.now depth ready kind tail.now seen
+    }
+{
+    match kind {
+        Kind::Text(raw) => {
+            if ready && depth == 1 {
+                if matches(raw, key) {
+                    return note(seen, peek(tail));
+                }
+            }
+            seen
+        }
+        _ => seen,
+    }
+}
+
+// Total even for arbitrary tapes. Grammar-valid openings always fit.
+#[total]
+fn level(depth: usize, kind: Kind<'_>) -> usize
+    ensures { result ≡ model.level depth kind }
+{
+    match kind {
+        Kind::Mark(b) => {
+            if b == b'[' || b == b'{' {
+                if depth < 64 {
+                    return depth + 1;
+                }
+                return depth;
+            }
+            if b == b']' || b == b'}' {
+                return depth.saturating_sub(1);
+            }
+            depth
+        }
+        _ => depth,
+    }
+}
+
+#[total]
+fn mark(kind: Kind<'_>, byte: u8) -> bool
+    ensures { result ≡ model.mark kind byte }
+{
+    match kind {
+        Kind::Mark(b) => b == byte,
+        _ => false,
+    }
+}
+
+// The root opening brace has already been consumed.
+// Only its first position and positions after a comma can be keys.
+#[total]
+fn walk(tokens: &[Token<'_>], key: &[u8]) -> Option<bool>
+    ensures { result ≡ model.walk tokens.now key.now 1 true model.Missing }
+{
+    let mut rest = tokens;
+    let mut depth = 1usize;
+    let mut ready = true;
+    let mut seen = Seen::Missing;
+
+    'search: loop {
+        let Some((token, tail)) = rest.split_first() else {
+            return answer(seen);
+        };
+
+        let kind = token.kind;
+        seen = visit(key, depth, ready, kind, tail, seen);
+        depth = level(depth, kind);
+        ready = mark(kind, b',');
+        rest = tail;
+    }
+}
+
+#[total]
+fn select(tokens: &[Token<'_>], key: &[u8]) -> Option<bool>
+    ensures { result ≡ model.select tokens.now key.now }
+{
+    let (root, rest) = tokens.split_first()?;
+    if !mark(root.kind, b'{') {
+        return None;
+    }
+    walk(rest, key)
+}
+
+/// Parse the whole document and look up one decoded root object key.
+/// Return a Boolean only for a single matching member of Boolean type.
+/// Matching is exact UTF-8 byte equality without normalization.
+#[total]
+pub fn lookup_bool(input: &[u8], key: &str) -> Option<bool>
+    ensures { result ≡ model.lookup_bool input.now key.now }
+{
+    let doc = parse(input)?;
+    select(doc.tokens(), key.as_bytes())
+}

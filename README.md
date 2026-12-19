@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, and so are a bounded tokenizer that splits a whole JSON text into exact source ranges and a bounded document recognizer (`json::parse`) that checks arrays and objects are well formed, with a separate proof that everything it accepts fits an independent grammar for whole documents; key lookup is not done yet. The demo programs are not done yet. Rattle itself is an unaudited research preview.
+> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, and so are a bounded tokenizer that splits a whole JSON text into exact source ranges and a bounded document recognizer (`json::parse`) that checks arrays and objects are well formed, with a separate proof that everything it accepts fits an independent grammar for whole documents. Looking up one Boolean member of a root object (`json::lookup_bool`) is proven against both an executable specification and an independent meaning defined on that grammar. The demo programs are not done yet. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -29,7 +29,7 @@ The current scope assumes caller-supplied serialized JSON. JSON encoding and str
 | URL parsing (`https://` only, DNS hostnames, port, path, query) | **Proven** in Rattle, FFI-free (`url/`) |
 | GET and POST request construction (validated headers, bounded POST bodies) | **Proven** in Rattle, FFI-free (`request/`) |
 | HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | **Proven** in Rattle, FFI-free (`response/`) |
-| JSON parsing | **In progress:** non-string values (`null`, `true`, `false`, numbers) and strings (short and `\uXXXX` escapes) a bounded tokenizer with exact source offsets, and a bounded document recognizer (arrays/objects, depth ≤ 64) proven equal to its executable specification and sound against an independent document grammar, FFI-free (`json/`); key lookup planned |
+| JSON parsing | **In progress:** non-string values (`null`, `true`, `false`, numbers) and strings (short and `\uXXXX` escapes) a bounded tokenizer with exact source offsets, and a bounded document recognizer (arrays/objects, depth ≤ 64) proven equal to its executable specification and sound against an independent document grammar, plus Boolean root-member lookup (`lookup_bool`) proven against an independent meaning on that grammar, FFI-free (`json/`) |
 | TLS 1.2, certificate and hostname validation | Trusted BearSSL 0.6 (sha256-pinned) and configuration; runtime-tested, not proven |
 | Socket I/O and TLS integration | Trusted C wrapper (`tls/c/`), one named axiom; runtime-tested, not proven |
 
@@ -454,6 +454,55 @@ What the compiler checked:
   the mutation list in one round and predicted each failure location;
   all six matched on the first build, and the files needed no edits.
 
+### `json`: seventh piece, Boolean member lookup
+
+`json::lookup_bool(input: &[u8], key: &str) -> Option<bool>` first runs
+`json::parse` on the whole input, then walks the token list once more.
+It returns `Some(b)` only when the root is an object with **exactly one**
+member whose decoded key equals `key` byte for byte (escapes such as
+`mer\u0067ed` decoded; no Unicode normalization or case folding) and
+that member's value is the literal `true` or `false`. A nested match
+does not count, two matching keys give `None` even if one holds a
+non-Boolean value, and any input `json::parse` rejects gives `None`.
+This is the piece the GitHub demo needs (`"merged"`).
+
+What the compiler checked:
+
+- **Exact result.** Every helper, the token loop and `lookup_bool`
+  return exactly what the executable specification
+  ([`json/specs/Lookup.antt`](json/specs/Lookup.antt)) returns.
+- **Independent meaning** ([`LookupMeaning.antt`](json/specs/LookupMeaning.antt),
+  [`LookupSkip.antt`](json/specs/LookupSkip.antt),
+  [`LookupSound.antt`](json/specs/LookupSound.antt)): on a grammar
+  derivation of the accepted token list (sixth piece), `report` lists one
+  entry per root member whose decoded key matches, using the string
+  decoder's own grammar, and never looks inside nested values. The
+  theorem `result_iff` states both directions: `lookup_bool` returns
+  `Some b` if and only if the input parses and that list is exactly
+  `[Some b]`. It makes no claim about inputs `json::parse` rejects
+  (grammar completeness is still not proven).
+- **Tests and mutations.** 25 JSON test functions passed (3 new; the
+  catalog has 28 literal cases, 9 hits and 19 misses; 7 key-argument
+  checks such as the empty key, `\uD834\uDD1E` and an unnormalized `e\u0301`;
+  and an object holding a 16,384-element array). Thirteen deliberate changes (B01–B13,
+  [MUTATIONS.md](MUTATIONS.md)) were each rejected at the predicted
+  goal. B13 makes both the code and the executable specification keep
+  the first of two duplicate keys: with `LookupSound.antt` removed it
+  **compiled and proved** (we ran that control), and with it present it
+  is rejected at `LookupSound.antt:41`. All 72 earlier JSON mutations
+  were rerun and rejected again. Total: 85 JSON mutations, all rejected.
+- **Fixtures.** `json_cases.py` checks the same 28-case catalog against
+  its own Python model (decode, then count matching keys).
+- **How it was written.** Codex wrote the implementation, the four
+  specification/proof files, the tests and the mutation list in one round.
+  Its files left out the loop invariant for the token loop, so the first
+  `json.dev` run stopped with "`lookup-walk` has goals that proofs/
+  doesn't answer". Claude added the invariant (finishing the unread tokens
+  with the current state gives the original result; measure = tokens left)
+  in [`json/proofs/Invariants.antt`](json/proofs/Invariants.antt), plus a
+  missing `true` import. Everything else, including the mutual-induction
+  proofs, built unchanged on the first full build.
+
 ### `tls`: HTTPS transport (trusted C, conditional verdict)
 
 `tls::fetch(&Url, request, buffer)` sends request bytes to the URL's
@@ -571,8 +620,8 @@ and proof builds above check the implementation.
    validated caller-supplied headers and bounded POST bodies. Reject header
    injection and caller overrides of Host, Content-Length and Transfer-Encoding.
 4. Specify and prove a bounded JSON parser. *(in progress: non-string values and
-   strings with short and `\uXXXX` escapes and a bounded tokenizer done; array/object
-   structure and key lookup next)*
+   strings with short and `\uXXXX` escapes, a bounded tokenizer, array/object
+   structure and Boolean root-member lookup done; grammar completeness not proven)*
 5. Demonstrate a public API request and automate independent proof checks.
    *(CI started: [GitHub Actions](.github/workflows/check.yml) rechecks the
    FFI-free crates from source with the public toolchain image on a free

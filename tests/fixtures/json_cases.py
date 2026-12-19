@@ -653,6 +653,22 @@ def main():
     print("JSON document catalog PASS 100 cases, 40 accepted, 60 rejected")
     documents(lines, cases, checkout)
     document_boundaries()
+
+    def merged(raw):
+        try:
+            values = unique(decode(raw), "merged")
+        except ValueError:
+            return ("miss",)
+        if len(values) == 1 and type(values[0]) is bool:
+            return ("hit", values[0])
+        return ("miss",)
+
+    lookups = read(SOURCE.with_name("lookup_tests.rt"), "LOOKUP", merged)
+    hits = sum(v[0] == "hit" for v in lookups.values())
+    large = b'{"items":' + many(16384) + b',"merged":false}'
+    if (len(lookups), hits, merged(large)) != (28, 9, ("hit", False)):
+        raise AssertionError("lookup catalog")
+    print("JSON lookup PASS 28 literals, 9 hits, 19 misses, 1 large object")
     boundaries()
 
     print("JSONTestSuite revision", REVISION)

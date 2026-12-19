@@ -608,3 +608,57 @@ G01–G06 rejected at the locations listed, baseline restored and rebuilt
 D16 now fails first in `DocumentSound.antt:66:59` (`count_bound`) and D17
 in `DocumentStack.antt:114:51` (`nest_sound`): the grammar's
 independent limits catch the coordinated limit changes too.
+
+## JSON Boolean member lookup
+
+`lookup_bool` validates the complete JSON document before selecting
+a decoded root object key. A successful lookup requires exactly one
+matching member and a literal Boolean value.
+
+The independent interpretation of the document grammar accumulates
+one entry per matching root member, including non-Boolean values.
+Its traversal of the root member list excludes nested matches.
+
+The mutation catalog is `tests/mutations/json-lookup.json`.
+
+| ID | Mutation | Expected detection | Result |
+|---|---|---|---|
+| B01 | Compare the raw key spelling instead of its decoded bytes | `lookup-matches` | Rejected: `lookup-matches` returns, line 31 |
+| B02 | Invert a Boolean literal | `lookup-flag` | Rejected: `lookup-flag` returns, line 41 |
+| B03 | Inspect the colon instead of the value | `lookup-peek` | Rejected: `lookup-peek` returns, line 68 |
+| B04 | Discard the first matching member | `lookup-note` | Rejected: `lookup-note` returns, line 80 |
+| B05 | Allow a third match to restore uniqueness | `lookup-note` | Rejected: `lookup-note` returns, line 80 |
+| B06 | Discard the unique candidate | `lookup-answer` | Rejected: `lookup-answer` returns, line 90 |
+| B07 | Permit nested keys at depth two | `lookup-visit` | Rejected: `lookup-visit` returns-then-matches, line 110 |
+| B08 | Treat root string values as prospective keys | `lookup-visit` | Rejected: `lookup-visit` returns-then-matches, line 110 |
+| B09 | Stop incrementing depth at 63 | `lookup-level` | Rejected: `lookup-level` returns, line 130 |
+| B10 | Decrement depth twice on a closing delimiter | `lookup-level` | Rejected: `lookup-level` returns, line 133 |
+| B11 | Expect a key after a colon instead of a comma | `lookup-walk` | Rejected: `lookup-walk` search-preserved, line 171 |
+| B12 | Require an array root instead of an object root | `lookup-select` | Rejected: `lookup-select` returns-then-not-mark, line 181 |
+| B13 | Keep the first match on a duplicate in both implementation and executable specification | `LookupSound.note_exact` | Rejected: `LookupSound.antt:41:27` |
+
+### Coordinated duplicate-mutation control
+
+B13 changes both the executable Rattle implementation and the
+executable AnTT specification. The semantic interpretation of the
+document grammar still counts every matching member.
+
+The mutation was built in an isolated copy with only the lookup
+correspondence proof (`LookupSound.antt` and its registration)
+removed, then with the proof present.
+
+| ID | Control build | Independent lookup semantics build |
+|---|---|---|
+| B13 | Built and proved (rc 0) | Rejected |
+
+So without the semantic proof, "first duplicate wins" agreed with its
+own executable specification and passed every proof; we did not run
+the test suite against this mutation.
+
+The semantic theorem concerns accepted bounded documents.
+Completeness of document recognition remains a separate question.
+
+Run 2026-12-19 on the pinned compiler (`--config=recheck`, `checked=off`):
+B01–B13 rejected at the locations listed, baseline restored and rebuilt
+(rc 0). The 72 earlier G/D/L/E/S/J changes were rerun and rejected
+again. Total: 85 JSON mutations, all rejected.

@@ -1,0 +1,228 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The executable selector returns the unique result of the independent
+-- member fold, for every derivation of a complete document.
+
+from Prim.Native.Nat use suc
+from Rattle.json.specs use Bytes, Atom, Null, Number, Flag
+from Rattle.json.specs.Strings use content
+from Rattle.json.specs.Tape use Tokens, Token, Kind, Primitive, Text, Mark
+from Rattle.json.specs.Document use Parsed, parse
+from Rattle.json.specs.DocumentGrammar use
+    Value, primitive_value, string_value, array_value, object_value,
+    ObjectBody, empty_object, object_entries, Members, field,
+    Binding, binding, ObjectTail, end_object, more_members, Complete
+from Rattle.json.specs.DocumentSound use parse_sound
+from Rattle.json.specs.Lookup use
+    Seen, Missing, Once, Many, equal, matches, flag, literal, first,
+    peek, note, answer, visit, walk, mark, select, finish, lookup_bool
+from Rattle.json.specs.LookupMeaning use
+    Hits, counts, unique, unique_out, truth, meaning, include_hit,
+    fields, pair_hits, remaining, body_hits, report
+from Rattle.json.specs.LookupSkip use step, skip
+
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, [], cond, true, false, refl, ℕ,
+    ◌∷◌, ◌≡◌
+from std.Option use none-ne-some
+from std.Path use ap, sym, ◌∙◌
+
+-- The concrete accumulator is a summary of the entire match history.
+
+abbrev summary : Hits → Seen
+summary [] = Missing
+summary (v ∷ []) = Once v
+summary (_ ∷ _ ∷ _) = Many
+
+note_exact :
+    (prior : Hits) (v : Option Bool)
+    → note (summary prior) v ≡ summary (v ∷ prior)
+note_exact [] v = refl
+note_exact (old ∷ []) v = refl
+note_exact (_ ∷ _ ∷ _) v = refl
+
+answer_exact :
+    (prior : Hits) → answer (summary prior) ≡ unique prior
+answer_exact [] = refl
+answer_exact (_ ∷ []) = refl
+answer_exact (_ ∷ _ ∷ _) = refl
+
+equal_exact :
+    (decoded : Option Bytes) (key : Bytes)
+    → equal decoded key ≡ counts decoded key
+equal_exact None _ = refl
+equal_exact (Some _) _ = refl
+
+charge :
+    (hit : Bool) (v : Option Bool) (prior : Hits)
+    → cond hit (note (summary prior) v) (summary prior)
+      ≡ summary (cond hit (v ∷ prior) prior)
+charge false _ _ = refl
+charge true v prior = note_exact prior v
+
+-- Only a literal Boolean derivation can give a present value.
+
+flag_exact : (a : Atom) → flag a ≡ truth a
+flag_exact Null = refl
+flag_exact (Number _) = refl
+flag_exact (Flag _) = refl
+
+first_exact :
+    {d : ℕ} {xs ys : Tokens}
+    → (v : Value d xs ys) → first xs ≡ meaning v
+first_exact (primitive_value _ t _ a is) = ap literal is ∙ flag_exact a
+first_exact (string_value _ _ _ _ is) = ap literal is
+first_exact (array_value _ _ _ _ is _ _) = ap literal is
+first_exact (object_value _ _ _ _ is _ _) = ap literal is
+
+charge_exact :
+    (raw key : Bytes) (ts : Tokens) (prior : Hits)
+    → visit key 1 true (Text raw) ts (summary prior)
+      ≡ summary (include_hit raw key (peek ts) prior)
+charge_exact raw key ts prior =
+    ap (λ b. cond b (note (summary prior) (peek ts)) (summary prior))
+      (equal_exact (content raw) key)
+    ∙ charge (counts (content raw) key) (peek ts) prior
+
+-- This invocation of skip begins exactly at a root member's value.
+
+skip_root :
+    {d : ℕ} {xs ys : Tokens}
+    → Value d xs ys → d ≡ 1 → (key : Bytes) (s : Seen)
+    → walk xs key 1 false s ≡ walk ys key 1 false s
+skip_root {d = d} {xs = xs} {ys = ys} v depth key s =
+    ap (λ h. walk xs key h false s) (sym depth)
+      ∙ skip v key s false (omega only depth) refl
+      ∙ ap (λ h. walk ys key h false s) depth
+
+finish_root :
+    (ts : Tokens) (key : Bytes) (prior : Hits)
+    → ts ≡ []
+    → walk ts key 0 false (summary prior) ≡ unique prior
+finish_root ts key prior empty =
+    ap (λ rest. walk rest key 0 false (summary prior)) empty
+      ∙ answer_exact prior
+
+-- Between a name and its colon the concrete pass has already charged
+-- the lookahead. The binding constructor supplies the colon and Value.
+
+mutual
+  members_exact :
+      {d n : ℕ} {xs ys : Tokens}
+      → (items : Members d n xs ys)
+      → d ≡ 1 → ys ≡ [] → (key : Bytes) (prior : Hits)
+      → walk xs key 1 true (summary prior) ≡ unique (fields items key prior)
+  members_exact (field d n t raw ts rest fits is pair) depth empty key prior =
+      step t ts (Text raw) is key 1 true (summary prior)
+        ∙ ap (λ s. walk ts key 1 false s) (charge_exact raw key ts prior)
+        ∙ binding_exact pair depth empty raw key prior
+
+  binding_exact :
+      {d n : ℕ} {xs ys : Tokens}
+      → (pair : Binding d n xs ys)
+      → d ≡ 1 → ys ≡ [] → (raw key : Bytes) (prior : Hits)
+      → walk xs key 1 false (summary (include_hit raw key (peek xs) prior))
+        ≡ unique (pair_hits pair raw key prior)
+  binding_exact (binding d n t ts mid rest is v tail) depth empty raw key prior =
+      let updated = include_hit raw key (meaning v) prior in
+      step t ts (Mark 58) is key 1 false
+        (summary (include_hit raw key (first ts) prior))
+        ∙ ap (λ value. walk ts key 1 false
+            (summary (include_hit raw key value prior))) (first_exact v)
+        ∙ skip_root v depth key (summary updated)
+        ∙ tail_exact tail depth empty key updated
+
+  tail_exact :
+      {d n : ℕ} {xs ys : Tokens}
+      → (tail : ObjectTail d n xs ys)
+      → d ≡ 1 → ys ≡ [] → (key : Bytes) (prior : Hits)
+      → walk xs key 1 false (summary prior) ≡ unique (remaining tail key prior)
+  tail_exact (end_object d n t ts is) depth empty key prior =
+      step t ts (Mark 125) is key 1 false (summary prior)
+        ∙ finish_root ts key prior empty
+  tail_exact (more_members d n t ts rest is more) depth empty key prior =
+      step t ts (Mark 44) is key 1 false (summary prior)
+        ∙ members_exact more depth empty key prior
+
+body_exact :
+    {d : ℕ} {xs ys : Tokens}
+    → (body : ObjectBody d xs ys)
+    → d ≡ 1 → ys ≡ [] → (key : Bytes)
+    → walk xs key 1 true Missing ≡ unique (body_hits body key)
+body_exact (empty_object d t ts is) depth empty key =
+    step t ts (Mark 125) is key 1 true Missing
+      ∙ finish_root ts key [] empty
+body_exact (object_entries _ _ _ items) depth empty key =
+    members_exact items depth empty key []
+
+root_step :
+    (t : Token) (ts : Tokens) (key : Bytes) (k : Kind)
+    → t.kind ≡ k
+    → select (t ∷ ts) key
+      ≡ cond (mark k 123) (walk ts key 1 true Missing) None
+root_step t ts key k is =
+    ap (λ a. cond (mark a 123) (walk ts key 1 true Missing) None) is
+
+root_exact :
+    {d : ℕ} {xs ys : Tokens}
+    → (v : Value d xs ys)
+    → d ≡ 0 → ys ≡ [] → (key : Bytes)
+    → select xs key ≡ unique (report v key)
+root_exact (primitive_value d t ts a is) depth empty key =
+    root_step t ts key (Primitive a) is
+root_exact (string_value d t ts raw is) depth empty key =
+    root_step t ts key (Text raw) is
+root_exact (array_value d t ts rest is fits body) depth empty key =
+    root_step t ts key (Mark 91) is
+root_exact (object_value d t ts rest is fits body) depth empty key =
+    root_step t ts key (Mark 123) is
+      ∙ body_exact body (ap suc depth) empty key
+
+pub select_exact :
+    (ts : Tokens) (key : Bytes) (tree : Complete ts)
+    → select ts key ≡ unique (report tree key)
+select_exact ts key tree = root_exact tree refl refl key
+
+-- A successful parse and exactly one root match with this Boolean.
+-- A scalar or array root has an empty report by construction.
+
+abbrev pub UniqueBool : Bytes → Bytes → Bool → Type 0
+UniqueBool input key b =
+    (doc : Parsed)
+    × (parse input ≡ Some doc)
+    × (tree : Complete doc.tokens)
+    × (report tree key ≡ [ Some b ])
+
+found :
+    (input key : Bytes) (b : Bool) (candidate : Option Parsed)
+    → parse input ≡ candidate
+    → finish candidate key ≡ Some b
+    → UniqueBool input key b
+found _ _ b None _ hit = absurd (none-ne-some b hit)
+found input key b (Some doc) parsed hit =
+    let tree = (parse_sound input doc parsed).2 in
+    (doc, parsed, tree,
+     unique_out (report tree key) b (sym (select_exact doc.tokens key tree) ∙ hit))
+
+pub lookup_out :
+    (input key : Bytes) (b : Bool)
+    → lookup_bool input key ≡ Some b → UniqueBool input key b
+lookup_out input key b hit =
+    found input key b (parse input) refl hit
+
+pub lookup_in :
+    (input key : Bytes) (b : Bool)
+    → UniqueBool input key b → lookup_bool input key ≡ Some b
+lookup_in input key b witness =
+    ap (λ candidate. finish candidate key) witness.1
+      ∙ select_exact witness.0.tokens key witness.2
+      ∙ ap unique witness.3
+
+pub result_iff :
+    (input key : Bytes) (result : Option Bool) (b : Bool)
+    → result ≡ lookup_bool input key
+    → ((result ≡ Some b) → UniqueBool input key b)
+      × (UniqueBool input key b → result ≡ Some b)
+result_iff input key result b exact =
+    ((λ hit. lookup_out input key b (sym exact ∙ hit)),
+     (λ witness. exact ∙ lookup_in input key b witness))

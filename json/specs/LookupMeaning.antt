@@ -1,0 +1,119 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Meaning of lookup on a document derivation. No tape walk, depth
+-- counter, lookahead, candidate state or executable lookup is used.
+
+from Rattle.json.specs use Bytes, Atom, Null, Number, Flag, same
+from Rattle.json.specs.Strings use content
+from Rattle.json.specs.StringGrammar use Decodes, content_sound
+from Rattle.json.specs.Tape use Tokens
+from Rattle.json.specs.DocumentGrammar use
+    Value, primitive_value, string_value, array_value, object_value,
+    ObjectBody, empty_object, object_entries, Members, field,
+    Binding, binding, ObjectTail, end_object, more_members
+
+from Rattle.core.specs.Lemmas.Traits.CmpLists use
+    same_if_list_eq, list_eq_itself
+from RattleGenerated.Prelude use
+    Bool, Option, Some, None, List, [], true, false, eqb, cond, refl,
+    ℕ, ◌∷◌, ◌≡◌
+from native.Bool use eqb-eq-true_iff
+from std.Bool use false≢true
+from std.Option use none-ne-some
+from std.Path use ap, sym, ◌∙◌
+
+-- Compare the entire decoded key. No Unicode normalization or folding.
+
+abbrev pub counts : Option Bytes → Bytes → Bool
+counts None _ = false
+counts (Some text) key = same text key
+
+pub counts_out :
+    (decoded : Option Bytes) (key : Bytes)
+    → counts decoded key ≡ true → decoded ≡ Some key
+counts_out None _ e = absurd (false≢true e)
+counts_out (Some text) key e =
+    ap Some (same_if_list_eq eqb text key e
+      (λ x y. (eqb-eq-true_iff x y).0))
+
+pub counts_in :
+    (decoded : Option Bytes) (key : Bytes)
+    → decoded ≡ Some key → counts decoded key ≡ true
+counts_in decoded key e =
+    ap (λ x. counts x key) e
+      ∙ list_eq_itself eqb key (λ x. (eqb-eq-true_iff x x).1 refl)
+
+pub decoded_key :
+    (raw key : Bytes)
+    → counts (content raw) key ≡ true → Decodes raw key
+decoded_key raw key e =
+    (content_sound raw key (counts_out (content raw) key e)).1
+
+-- One cell for EVERY match, including non-Boolean values.
+-- The history is in reverse source order, used only for the proof.
+
+abbrev pub Hits : Type 0
+Hits = List (Option Bool)
+
+abbrev pub unique : Hits → Option Bool
+unique [] = None
+unique (v ∷ []) = v
+unique (_ ∷ _ ∷ _) = None
+
+pub unique_out :
+    (xs : Hits) (b : Bool)
+    → unique xs ≡ Some b → xs ≡ [ Some b ]
+unique_out [] b e = absurd (none-ne-some b e)
+unique_out (v ∷ []) b e = ap (λ x. [ x ]) e
+unique_out (_ ∷ _ ∷ _) b e = absurd (none-ne-some b e)
+
+abbrev pub truth : Atom → Option Bool
+truth (Flag b) = Some b
+truth Null = None
+truth (Number _) = None
+
+abbrev pub meaning :
+    {d : ℕ} {xs ys : Tokens} → Value d xs ys → Option Bool
+meaning (primitive_value _ _ _ a _) = truth a
+meaning (string_value _ _ _ _ _) = None
+meaning (array_value _ _ _ _ _ _ _) = None
+meaning (object_value _ _ _ _ _ _ _) = None
+
+abbrev pub include_hit : Bytes → Bytes → Option Bool → Hits → Hits
+include_hit raw key v prior =
+    cond (counts (content raw) key) (v ∷ prior) prior
+
+-- Follow only the root object's list of members. The value derivation
+-- tells us its type. There is no recursive lookup inside that value.
+
+abbrev mutual
+  pub fields :
+      {d n : ℕ} {xs ys : Tokens}
+      → Members d n xs ys → Bytes → Hits → Hits
+  fields (field _ _ _ raw _ _ _ _ pair) key prior =
+      pair_hits pair raw key prior
+
+  pub pair_hits :
+      {d n : ℕ} {xs ys : Tokens}
+      → Binding d n xs ys → Bytes → Bytes → Hits → Hits
+  pair_hits (binding _ _ _ _ _ _ _ v tail) raw key prior =
+      remaining tail key (include_hit raw key (meaning v) prior)
+
+  pub remaining :
+      {d n : ℕ} {xs ys : Tokens}
+      → ObjectTail d n xs ys → Bytes → Hits → Hits
+  remaining (end_object _ _ _ _ _) _ prior = prior
+  remaining (more_members _ _ _ _ _ _ more) key prior =
+      fields more key prior
+
+abbrev pub body_hits :
+    {d : ℕ} {xs ys : Tokens} → ObjectBody d xs ys → Bytes → Hits
+body_hits (empty_object _ _ _ _) _ = []
+body_hits (object_entries _ _ _ items) key = fields items key []
+
+abbrev pub report :
+    {d : ℕ} {xs ys : Tokens} → Value d xs ys → Bytes → Hits
+report (primitive_value _ _ _ _ _) _ = []
+report (string_value _ _ _ _ _) _ = []
+report (array_value _ _ _ _ _ _ _) _ = []
+report (object_value _ _ _ _ _ _ obj) key = body_hits obj key

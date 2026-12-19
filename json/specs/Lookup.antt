@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Executable second pass. The input goes through Document.parse first.
+
+from Rattle.json.specs use Bytes, Atom, Null, Number, Flag, same
+from Rattle.json.specs.Strings use content
+from Rattle.json.specs.Tape use Kind, Primitive, Text, Mark, Tokens
+from Rattle.json.specs.Document use Parsed, parse
+
+from RattleGenerated.Prelude use
+    Bool, Option, Some, None, [], true, false, cond, eqb, ltb, ℕ,
+    ◌∷◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌
+
+pub data Seen : Type 0 where
+  Missing : Seen
+  Once : Option Bool → Seen
+  Many : Seen
+
+abbrev pub equal : Option Bytes → Bytes → Bool
+equal None _ = false
+equal (Some decoded) key = same decoded key
+
+abbrev pub matches : Bytes → Bytes → Bool
+matches raw key = equal (content raw) key
+
+abbrev pub flag : Atom → Option Bool
+flag Null = None
+flag (Number _) = None
+flag (Flag b) = Some b
+
+abbrev pub literal : Kind → Option Bool
+literal (Primitive a) = flag a
+literal (Mark _) = None
+literal (Text _) = None
+
+abbrev pub first : Tokens → Option Bool
+first [] = None
+first (t ∷ _) = literal t.kind
+
+abbrev pub peek : Tokens → Option Bool
+peek [] = None
+peek (_ ∷ ts) = first ts
+
+abbrev pub note : Seen → Option Bool → Seen
+note Missing v = Once v
+note (Once _) _ = Many
+note Many _ = Many
+
+abbrev pub answer : Seen → Option Bool
+answer Missing = None
+answer (Once v) = v
+answer Many = None
+
+abbrev pub visit : Bytes → ℕ → Bool → Kind → Tokens → Seen → Seen
+visit key d ready (Text raw) ts s =
+    cond (ready && eqb d 1)
+      (cond (matches raw key) (note s (peek ts)) s)
+      s
+visit _ _ _ (Primitive _) _ s = s
+visit _ _ _ (Mark _) _ s = s
+
+abbrev pub level : ℕ → Kind → ℕ
+level d (Mark b) =
+    cond (eqb b 91 || eqb b 123)
+      (cond (ltb d 64) (d + 1) d)
+      (cond (eqb b 93 || eqb b 125) (d - 1) d)
+level d (Primitive _) = d
+level d (Text _) = d
+
+abbrev pub mark : Kind → ℕ → Bool
+mark (Mark b) byte = eqb b byte
+mark (Text _) _ = false
+mark (Primitive _) _ = false
+
+abbrev pub walk : Tokens → Bytes → ℕ → Bool → Seen → Option Bool
+walk [] _ _ _ s = answer s
+walk (t ∷ ts) key d ready s =
+    walk ts key (level d t.kind) (mark t.kind 44)
+      (visit key d ready t.kind ts s)
+
+abbrev pub select : Tokens → Bytes → Option Bool
+select [] _ = None
+select (t ∷ ts) key =
+    cond (mark t.kind 123) (walk ts key 1 true Missing) None
+
+abbrev pub finish : Option Parsed → Bytes → Option Bool
+finish None _ = None
+finish (Some doc) key = select doc.tokens key
+
+abbrev pub lookup_bool : Bytes → Bytes → Option Bool
+lookup_bool input key = finish (parse input) key

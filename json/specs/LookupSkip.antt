@@ -1,0 +1,136 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Any member value, including an arbitrarily nested container,
+-- leaves the root lookup accumulator unchanged.
+
+from Prim.Native.Nat use suc
+from Rattle.json.specs use Bytes
+from Rattle.json.specs.Tape use Kind, Token, Tokens, Mark, Text, Primitive
+from Rattle.json.specs.DocumentGrammar use
+    Value, primitive_value, string_value, array_value, object_value,
+    ArrayBody, empty_array, array_entries, Elements, element,
+    ArrayTail, end_array, more_elements,
+    ObjectBody, empty_object, object_entries, Members, field,
+    Binding, binding, ObjectTail, end_object, more_members
+from Rattle.json.specs.Lookup use
+    Seen, walk, level, mark, visit, matches, note, peek
+from RattleGenerated.Prelude use
+    Bool, true, false, eqb, ltb, cond, refl, ℕ,
+    ◌+◌, ◌-◌, ◌∷◌, ◌&&◌, ◌≡◌, ◌≤◌
+from native.Bool use ltb-eq-true_iff, eqb-eq-false_iff
+from std.Path use ap, ◌∙◌
+
+pub step :
+    (t : Token) (ts : Tokens) (k : Kind)
+    → t.kind ≡ k
+    → (key : Bytes) (d : ℕ) (r : Bool) (s : Seen)
+    → walk (t ∷ ts) key d r s
+      ≡ walk ts key (level d k) (mark k 44) (visit key d r k ts s)
+step t ts k is key d r s =
+    ap (λ a. walk ts key (level d a) (mark a 44)
+        (visit key d r a ts s)) is
+
+quiet :
+    (d : ℕ) (r : Bool) → 2 ≤ d → (r && eqb d 1) ≡ false
+quiet d false deep = refl
+quiet d true deep = (eqb-eq-false_iff d 1).1 (omega only deep)
+
+plain :
+    (t : Token) (ts : Tokens) (raw : Bytes)
+    → t.kind ≡ Text raw
+    → (key : Bytes) (d : ℕ) (r : Bool) (s : Seen)
+    → (r && eqb d 1) ≡ false
+    → walk (t ∷ ts) key d r s ≡ walk ts key d false s
+plain t ts raw is key d r s off =
+    step t ts (Text raw) is key d r s
+      ∙ ap (λ b. walk ts key d false
+          (cond b (cond (matches raw key) (note s (peek ts)) s) s)) off
+
+-- The grammar supplies the exact hypothesis for the guarded increment.
+
+up :
+    (d : ℕ) → suc d ≤ 64 → cond (ltb d 64) (d + 1) d ≡ suc d
+up d fits =
+    let next : d + 1 ≡ suc d = omega in
+    ap (λ b. cond b (d + 1) d) ((ltb-eq-true_iff d 64).1 fits)
+      ∙ next
+
+down : (d : ℕ) → suc d - 1 ≡ d
+down d = omega
+
+abbrev Inside : ℕ → Tokens → Tokens → Type 0
+Inside d xs ys =
+    (key : Bytes) (s : Seen) (r : Bool)
+    → 2 ≤ d
+    → walk xs key d r s ≡ walk ys key (d - 1) false s
+
+mutual
+  pub skip :
+      {d : ℕ} {xs ys : Tokens}
+      → Value d xs ys
+      → (key : Bytes) (s : Seen) (r : Bool)
+      → 1 ≤ d → (r && eqb d 1) ≡ false
+      → walk xs key d r s ≡ walk ys key d false s
+  skip (primitive_value d t ts a is) key s r deep off =
+      step t ts (Primitive a) is key d r s
+  skip (string_value d t ts raw is) key s r deep off =
+      plain t ts raw is key d r s off
+  skip (array_value d t ts rest is fits body) key s r deep off =
+      step t ts (Mark 91) is key d r s
+        ∙ ap (λ h. walk ts key h false s) (up d fits)
+        ∙ skip_array body key s false (omega only deep)
+        ∙ ap (λ h. walk rest key h false s) (down d)
+  skip (object_value d t ts rest is fits body) key s r deep off =
+      step t ts (Mark 123) is key d r s
+        ∙ ap (λ h. walk ts key h false s) (up d fits)
+        ∙ skip_object body key s false (omega only deep)
+        ∙ ap (λ h. walk rest key h false s) (down d)
+
+  skip_array :
+      {d : ℕ} {xs ys : Tokens} → ArrayBody d xs ys → Inside d xs ys
+  skip_array (empty_array d t ts is) key s r deep =
+      step t ts (Mark 93) is key d r s
+  skip_array (array_entries _ _ _ items) key s r deep =
+      skip_elements items key s r deep
+
+  skip_elements :
+      {d n : ℕ} {xs ys : Tokens} → Elements d n xs ys → Inside d xs ys
+  skip_elements (element d n xs mid rest fits v tail) key s r deep =
+      skip v key s r (omega only deep) (quiet d r deep)
+        ∙ skip_array_tail tail key s false deep
+
+  skip_array_tail :
+      {d n : ℕ} {xs ys : Tokens} → ArrayTail d n xs ys → Inside d xs ys
+  skip_array_tail (end_array d n t ts is) key s r deep =
+      step t ts (Mark 93) is key d r s
+  skip_array_tail (more_elements d n t ts rest is more) key s r deep =
+      step t ts (Mark 44) is key d r s
+        ∙ skip_elements more key s true deep
+
+  skip_object :
+      {d : ℕ} {xs ys : Tokens} → ObjectBody d xs ys → Inside d xs ys
+  skip_object (empty_object d t ts is) key s r deep =
+      step t ts (Mark 125) is key d r s
+  skip_object (object_entries _ _ _ items) key s r deep =
+      skip_members items key s r deep
+
+  skip_members :
+      {d n : ℕ} {xs ys : Tokens} → Members d n xs ys → Inside d xs ys
+  skip_members (field d n t raw ts rest fits is pair) key s r deep =
+      plain t ts raw is key d r s (quiet d r deep)
+        ∙ skip_binding pair key s false deep
+
+  skip_binding :
+      {d n : ℕ} {xs ys : Tokens} → Binding d n xs ys → Inside d xs ys
+  skip_binding (binding d n t ts mid rest is v tail) key s r deep =
+      step t ts (Mark 58) is key d r s
+        ∙ skip v key s false (omega only deep) refl
+        ∙ skip_object_tail tail key s false deep
+
+  skip_object_tail :
+      {d n : ℕ} {xs ys : Tokens} → ObjectTail d n xs ys → Inside d xs ys
+  skip_object_tail (end_object d n t ts is) key s r deep =
+      step t ts (Mark 125) is key d r s
+  skip_object_tail (more_members d n t ts rest is more) key s r deep =
+      step t ts (Mark 44) is key d r s
+        ∙ skip_members more key s true deep

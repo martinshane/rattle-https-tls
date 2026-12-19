@@ -14,6 +14,7 @@ from Rattle.json.specs.Unicode use hex_digits
 
 use Rattle.json.specs.Tape as tape
 use Rattle.json.specs.Document as doc
+use Rattle.json.specs.Lookup as lk
 
 from Rattle.json.crate.given use
     tape-tail-given,
@@ -24,7 +25,8 @@ from Rattle.json.crate.given use
     scan-digits-given,
     scan-tail-given,
     strings-closing-given,
-    strings-unescape-given
+    strings-unescape-given,
+    lookup-walk-given
 
 from Rattle.json.specs use
     left, digits, tail
@@ -33,7 +35,7 @@ from Rattle.json.specs.Strings use
     closing, run, pump
 
 from RattleGenerated.Prelude use
-    [], false, length, ◌≡◌, ◌≤◌
+    [], false, true, length, ◌≡◌, ◌≤◌
 
 abbrev pub scan-left {𝓁} :
     scan-left-given {𝓁, _}
@@ -121,4 +123,16 @@ strings-unescape = record {
       run now.args.raw.now false []
         ≡ pump (suc now.left) now.rest.now now.pending now.out;
   walk-measure = λ now. now.left;
+}
+
+-- Boolean lookup second pass. Finishing the unread suffix with the
+-- current depth, key position and match summary gives the original result.
+
+abbrev pub lookup-walk {𝓁} :
+    lookup-walk-given {𝓁, _}
+lookup-walk = record {
+  search = λ now.
+      lk.walk now.args.tokens.now now.args.key.now 1 true lk.Missing
+        ≡ lk.walk now.rest.now now.args.key.now now.depth now.ready now.seen;
+  search-measure = λ now. length now.rest;
 }

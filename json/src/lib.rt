@@ -19,6 +19,7 @@ mod unicode;
 mod strings;
 mod tape;
 mod document;
+mod lookup;
 
 #[cfg(test)]
 mod tests;
@@ -29,9 +30,13 @@ mod string_tests;
 #[cfg(test)]
 mod tape_tests;
 
+#[cfg(test)]
+mod lookup_tests;
+
 pub use strings::parse_string;
 pub use tape::{Kind, Token, lex};
 pub use document::{Document, parse};
+pub use lookup::lookup_bool;
 
 use std::marker::Model;
 

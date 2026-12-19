@@ -20,6 +20,10 @@ pub mod Document
 pub mod DocumentGrammar
 pub mod DocumentStack
 pub mod DocumentSound
+pub mod Lookup
+pub mod LookupMeaning
+pub mod LookupSkip
+pub mod LookupSound
 
 from RattleGenerated.Prelude use
     Bool, List, Option, None, Some, [],
