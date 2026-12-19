@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-name: Check URL, request, response and JSON proofs
+name: Check URL, request, response, JSON and demo proofs
 
 on:
   push:
@@ -40,7 +40,7 @@ jobs:
               test "$(bazel --version)" = "bazel 9.3.1"
 
               cp /source/MODULE.bazel* /source/.bazelrc /source/.bazelversion ./
-              cp -R /source/url /source/request /source/response /source/json /source/tests ./
+              cp -R /source/url /source/request /source/response /source/json /source/demo /source/tests ./
               mkdir -p scripts
               cp /source/scripts/check.sh scripts/
 

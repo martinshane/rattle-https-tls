@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Offline policy for the two GitHub pull request queries.
+
+#![targets("x86_64-linux")]
+
+#[cfg(test)]
+mod tests;
+
+use request::Header;
+use std::marker::Model;
+use url::Url;
+
+// Slice equality follows json/src/scan.rt.
+#[total]
+fn same(left: &[u8], right: &[u8]) -> bool
+    ensures { result ≡ specs.same left.now right.now }
+{
+    left == right
+}
+
+/// Return only a compiled-in URL. No caller-supplied suffix is retained.
+#[total]
+pub fn endpoint(raw: &[u8]) -> Option<&'static str>
+    ensures {
+        elim result [
+          | Some text ↦ specs.endpoint raw.now ≡ Some text.now
+          | None ↦ specs.endpoint raw.now ≡ None
+        ]
+    }
+{
+    let awesome = "https://api.github.com/repos/mikamika06/awesome-rattle/pulls/8";
+    let rattle = "https://api.github.com/repos/anthropics/rattle/pulls/14";
+
+    if same(raw, awesome.as_bytes()) {
+        return Some(awesome);
+    }
+    if same(raw, rattle.as_bytes()) {
+        return Some(rattle);
+    }
+    None
+}
+
+// Adapted from request/src/tests.rt.
+#[total]
+fn pair<'a>(name: &'a [u8], value: &'a [u8]) -> Header<'a>
+    ensures { result ≡ (name, value) }
+{
+    (name, value)
+}
+
+#[total]
+fn headers() -> [Header<'static>; 3]
+    ensures { result ≡ specs.headers }
+{
+    [
+        pair(b"User-Agent", b"rattle-https-tls-demo"),
+        pair(b"Accept", b"application/vnd.github+json"),
+        pair(b"X-GitHub-Api-Version", b"2022-11-28"),
+    ]
+}
+
+/// Construct the request for a URL selected by the caller.
+#[total]
+pub fn github_get(u: &Url<'_>) -> Option<Vec<u8>>
+    ensures { result ≡ specs.github_get u.now }
+{
+    let fields = headers();
+    request::get(u, &fields)
+}
+
+#[derive(Clone, Copy)]
+pub enum Outcome {
+    Framing,
+    Status,
+    Field,
+    Merged(bool),
+}
+
+impl Model for Outcome {
+    ghost Value = { specs.Outcome };
+    ghost Framing = { specs.Framing };
+    ghost Status = { specs.Status };
+    ghost Field = { specs.Field };
+    ghost Merged = { specs.Merged };
+}
+
+#[total]
+fn ok(status: u16) -> bool
+    ensures { result ≡ specs.ok status }
+{
+    status == 200
+}
+
+#[total]
+fn classify(value: Option<bool>) -> Outcome
+    ensures { result ≡ specs.classify value }
+{
+    match value {
+        Some(b) => Outcome::Merged(b),
+        None => Outcome::Field,
+    }
+}
+
+/// Look up the root `merged` member of an HTTP 200 body.
+#[total]
+fn field(body: &[u8]) -> Outcome
+    ensures { result ≡ specs.field body.now }
+{
+    classify(json::lookup_bool(body, "merged"))
+}
+
+/// Interpret the complete application bytes through authenticated closure.
+/// The transport caller is responsible for establishing that condition.
+#[total]
+pub fn interpret(wire: &[u8]) -> Outcome
+    ensures { result ≡ specs.interpret wire.now }
+{
+    let Some(reply) = response::parse_closed(wire) else {
+        return Outcome::Framing;
+    };
+    if !ok(reply.head.status) {
+        return Outcome::Status;
+    }
+    field(reply.body.as_ref())
+}
+
+#[total]
+fn code(outcome: Outcome) -> u8
+    ensures exact { result ≡ specs.code outcome }
+    ensures bound { result ≤ 69 }
+{
+    match outcome {
+        Outcome::Framing => 67,
+        Outcome::Status => 68,
+        Outcome::Field => 69,
+        Outcome::Merged(_) => 0,
+    }
+}
+
+#[total]
+fn line(outcome: Outcome) -> &'static str
+    ensures { result.now ≡ specs.line outcome }
+{
+    match outcome {
+        Outcome::Merged(b) => {
+            if b {
+                "merged=true\n"
+            } else {
+                "merged=false\n"
+            }
+        }
+        _ => "",
+    }
+}
+
+/// The intended exit status and the entire byte string for stdout.
+/// Output failure is handled by the executable.
+#[total]
+pub fn plan(wire: &[u8]) -> (u8, &'static str)
+    ensures status { result.0 ≡ specs.code (specs.interpret wire.now) }
+    ensures output { result.1.now ≡ specs.line (specs.interpret wire.now) }
+    ensures bound { result.0 ≤ 69 }
+{
+    let outcome = interpret(wire);
+    (code(outcome), line(outcome))
+}

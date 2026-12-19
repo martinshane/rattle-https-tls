@@ -22,22 +22,25 @@ python3 -B tests/fixtures/urls.py
 python3 -B tests/fixtures/requests.py
 python3 -B tests/fixtures/responses.py
 python3 -B tests/fixtures/json_cases.py
+python3 -B tests/fixtures/demo.py
 
-echo 'Checking URL, grammar, request, response and JSON proofs'
+echo 'Checking URL, grammar, request, response, JSON and demo proofs'
 /usr/bin/time -v bazel --batch build "${flags[@]}" \
     //url:url \
     //url/grammar:url_grammar \
     //request:request \
     //response:response \
-    //json:json
+    //json:json \
+    //demo:demo
 
-echo 'Checking URL, request, response and JSON harnesses and running the tests'
+echo 'Checking URL, request, response, JSON and demo harnesses and running the tests'
 /usr/bin/time -v bazel --batch test "${flags[@]}" \
     --test_output=errors \
     //url:url_test \
     //request:request_test \
     //response:response_test \
-    //json:json_test
+    //json:json_test \
+    //demo:demo_test
 
 if [[ -r /sys/fs/cgroup/memory.peak ]]; then
     printf 'Cgroup memory.peak (bytes) %s\n' "$(cat /sys/fs/cgroup/memory.peak)"

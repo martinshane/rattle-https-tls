@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! get URL
+//! Only the two compiled GitHub PR URLs are accepted.
+//! The verdict assumes tls::ffi::https_exchange.
+
+#![targets("x86_64-linux")]
+
+// Adapted from tls/check/src/main.rt.
+#[total]
+fn failure(count: i64) -> u8
+    requires {
+        (pos 0 -ℤ pos 14 ≤ℤ count)
+        × (count <ℤ pos 0)
+    }
+    ensures {
+        (pos 0 -ℤ count ≡ pos result)
+        × (1 ≤ result)
+        × (result ≤ 14)
+    }
+{
+    (0i64 - count) as u8
+}
+
+// This function selects the entire line before any stdout operation.
+#[never_panics]
+fn run() -> (u8, &'static str)
+    ensures { result.0 ≤ 69 }
+{
+    let mut args = std::env::args();
+    let _program = args.next_bytes();
+
+    let Some(raw) = args.next_bytes() else {
+        return (64, "");
+    };
+    if args.next_bytes().is_some() {
+        return (64, "");
+    }
+
+    let Some(text) = demo::endpoint(raw) else {
+        return (64, "");
+    };
+    let Some(u) = url::parse(text) else {
+        return (65, "");
+    };
+    let Some(wire) = demo::github_get(&u) else {
+        return (66, "");
+    };
+
+    let mut buffer = Vec::zeroed(1179648);
+    let (count, received) = tls::fetch(
+        &u,
+        wire.as_slice(),
+        buffer.as_mut_slice(),
+    );
+
+    // In particular, never parse a partial prefix on -6 or -7.
+    let Some(bytes) = received else {
+        return (failure(count), "");
+    };
+
+    demo::plan(bytes)
+}
+
+#[unconfined]
+#[never_panics]
+fn main() -> u8 {
+    let (status, line) = run();
+    if status != 0 {
+        return status;
+    }
+
+    if std::io::write_all(1, line.as_bytes()).is_err() {
+        return 70;
+    }
+    0
+}

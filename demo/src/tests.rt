@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Offline tests. Each fixture is the whole application byte stream.
+
+use crate::{endpoint, github_get, plan};
+
+fn request_case(raw: &[u8], expected: &[u8]) {
+    let selected = endpoint(raw).unwrap();
+    assert!(selected.as_bytes() == raw);
+    let u = url::parse(selected).unwrap();
+    let wire = github_get(&u).unwrap();
+    assert!(wire.as_slice() == expected);
+}
+
+#[test]
+fn requests() {
+    request_case(
+        b"https://api.github.com/repos/mikamika06/awesome-rattle/pulls/8",
+        b"GET /repos/mikamika06/awesome-rattle/pulls/8 HTTP/1.1\r\nHost: api.github.com\r\nConnection: close\r\nAccept-Encoding: identity\r\nUser-Agent: rattle-https-tls-demo\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n\r\n",
+    );
+    request_case(
+        b"https://api.github.com/repos/anthropics/rattle/pulls/14",
+        b"GET /repos/anthropics/rattle/pulls/14 HTTP/1.1\r\nHost: api.github.com\r\nConnection: close\r\nAccept-Encoding: identity\r\nUser-Agent: rattle-https-tls-demo\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n\r\n",
+    );
+}
+
+#[test]
+fn destinations() {
+    assert!(endpoint(b"").is_none());
+    assert!(endpoint(b"\xff").is_none());
+    assert!(endpoint(b"https://example.com/").is_none());
+    assert!(endpoint(b"https://api.github.com/repos/anthropics/rattle/pulls/140").is_none());
+    assert!(endpoint(b"https://api.github.com/repos/anthropics/rattle/pulls/14?x").is_none());
+    assert!(endpoint(b"https://api.github.com.evil.example/repos/anthropics/rattle/pulls/14").is_none());
+}
+
+fn check(wire: &[u8], want: u8, text: &[u8]) {
+    let (rc, line) = plan(wire);
+    assert!(rc == want);
+    assert!(line.as_bytes() == text);
+}
+
+#[test]
+fn fixed_and_closed() {
+    check(b"HTTP/1.1 200 OK\r\nContent-Length: 44\r\n\r\n{\"title\":\"private\",\"merged\":true,\"body\":\"x\"}", 0, b"merged=true\n");
+    check(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n{\"merged\":false}", 0, b"merged=false\n");
+    check(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"mer\\u0067ed\":false}", 0, b"merged=false\n");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"merged\":true,\"nested\":{\"merged\":false}}", 0, b"merged=true\n");
+}
+
+#[test]
+fn chunked() {
+    check(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"mer\r\nb\r\nged\":false}\r\n0\r\n\r\n", 0, b"merged=false\n");
+    check(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nF\r\n{\"merged\":true}\r\n0\r\n\r\n", 0, b"merged=true\n");
+    check(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nF\r\n{\"merged\":true}\r\n0\r\n", 67, b"");
+}
+
+#[test]
+fn framing_before_status() {
+    check(b"", 67, b"");
+    check(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n{\"merged\":true}", 67, b"");
+    check(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"merged\":true}!", 67, b"");
+    check(b"HTTP/1.1 404 Missing\r\nContent-Length: 1\r\n\r\n", 67, b"");
+    check(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n", 67, b"");
+}
+
+#[test]
+fn status_before_json() {
+    check(b"HTTP/1.1 404 Missing\r\nContent-Length: 15\r\n\r\n{\"merged\":true}", 68, b"");
+    check(b"HTTP/1.1 201 Created\r\n\r\n{\"merged\":false}", 68, b"");
+    check(b"HTTP/1.1 403 Forbidden\r\n\r\nrate limit", 68, b"");
+    check(b"HTTP/1.1 204 No Content\r\n\r\n", 68, b"");
+}
+
+#[test]
+fn field_failures() {
+    check(b"HTTP/1.1 200 OK\r\n\r\n{}", 69, b"");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"nested\":{\"merged\":true}}", 69, b"");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"merged\":\"true\"}", 69, b"");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"merged\":null}", 69, b"");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"merged\":false,\"merged\":false}", 69, b"");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"merged\":true,\"mer\\u0067ed\":null}", 69, b"");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"merged\":true} garbage", 69, b"");
+}

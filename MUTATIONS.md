@@ -662,3 +662,51 @@ Run 2026-12-19 on the pinned compiler (`--config=recheck`, `checked=off`):
 B01–B13 rejected at the locations listed, baseline restored and rebuilt
 (rc 0). The 72 earlier G/D/L/E/S/J changes were rerun and rejected
 again. Total: 85 JSON mutations, all rejected.
+
+## GitHub GET demo
+
+The FFI-free `//demo:demo` library checks endpoint selection, request
+construction, interpretation of a complete HTTP response, exit codes
+and the exact intended stdout bytes.
+
+The independent `demo/specs/Safety.antt` theorem requires that a
+successful plan correspond to an accepted HTTP 200 response with one
+matching decoded root Boolean `merged`. Interpretation failures select
+empty output.
+
+Mutation definitions live in `tests/mutations/demo.json`.
+
+| ID | Change | Expected rejection | Result |
+|---|---|---|---|
+| M01 | Select the other compiled URL for the first endpoint | `endpoint` | Rejected: `endpoint` returns-then-same, line 36 |
+| M02 | Change the GitHub API version by one day | `headers` | Rejected: `headers` returns, line 60 |
+| M03 | Negate the decoded Boolean | `classify` | Rejected: `classify` returns, line 102 |
+| M04 | Treat a missing or invalid field as successful false | `classify` | Rejected: `classify` returns, line 102 |
+| M05 | Use the parser without authenticated-close completion | `interpret` | Rejected: `demo/proofs/Lib.antt:33:42` (the parse fact no longer matches) and `interpret` |
+| M06 | Report a framing failure as an HTTP status failure | `interpret` | Rejected: `interpret` returns-else-parse_closed, line 120 |
+| M07 | Reverse the status acceptance branch | `interpret` | Rejected: `demo/proofs/Lib.antt:41:41` (status-200 fact) and `interpret` |
+| M08 | Look up `draft` instead of `merged` | `field` | Rejected: `field` returns, line 110 |
+| M09 | Return exit zero for an invalid field | `code` | Rejected: `code` returns-clause-exact, line 138 |
+| M10 | Return exit one for a successful Boolean | `code` | Rejected: `code` returns-clause-exact, line 138 |
+| M11 | Remove the final LF from the false output | `line` | Rejected: `line` returns, line 154 |
+| M12 | Coordinated implementation and executable-spec change accepting 201 | Independent `status_exact` | Rejected: `demo/specs/Safety.antt:43:48` |
+
+### Coordinated status-mutation control
+
+M12 changes both the Rattle code (`status == 201`) and the executable
+specification (`ok n = eqb n 201`), so the two still agree. It was
+built in an isolated copy with only `demo/specs/Safety.antt` and its
+registration removed: it **built and proved** (rc 0). With the
+independent safety theorem present it is rejected at
+`Safety.antt:43:48`, where the theorem needs the accepted status to be
+exactly 200. That is the location Codex predicted before the run.
+
+Run 2026-12-19 on the pinned compiler (`--config=recheck`, `checked=off`):
+M01–M12 rejected at the locations listed, baseline restored and rebuilt
+(rc 0). No earlier crate changed in this round, so earlier catalogs
+were not rerun.
+
+The network test checks actual stdout and process exit status for both
+public GitHub endpoints. TLS authentication, authenticated closure and
+the linked executable remain subject to the documented trust boundary.
+Runtime observations are recorded separately from proof mutations.

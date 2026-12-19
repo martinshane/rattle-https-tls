@@ -1,0 +1,39 @@
+[
+  ["M01", [
+    ["demo/src/lib.rt", "return Some(awesome);", "return Some(rattle);"]
+  ]],
+  ["M02", [
+    ["demo/src/lib.rt", "b\"2022-11-28\"", "b\"2022-11-29\""]
+  ]],
+  ["M03", [
+    ["demo/src/lib.rt", "Some(b) => Outcome::Merged(b)", "Some(b) => Outcome::Merged(!b)"]
+  ]],
+  ["M04", [
+    ["demo/src/lib.rt", "None => Outcome::Field", "None => Outcome::Merged(false)"]
+  ]],
+  ["M05", [
+    ["demo/src/lib.rt", "response::parse_closed(wire)", "response::parse(wire)"]
+  ]],
+  ["M06", [
+    ["demo/src/lib.rt", "return Outcome::Framing;", "return Outcome::Status;"]
+  ]],
+  ["M07", [
+    ["demo/src/lib.rt", "if !ok(reply.head.status)", "if ok(reply.head.status)"]
+  ]],
+  ["M08", [
+    ["demo/src/lib.rt", "lookup_bool(body, \"merged\")", "lookup_bool(body, \"draft\")"]
+  ]],
+  ["M09", [
+    ["demo/src/lib.rt", "Outcome::Field => 69", "Outcome::Field => 0"]
+  ]],
+  ["M10", [
+    ["demo/src/lib.rt", "Outcome::Merged(_) => 0", "Outcome::Merged(_) => 1"]
+  ]],
+  ["M11", [
+    ["demo/src/lib.rt", "\"merged=false\\n\"", "\"merged=false\""]
+  ]],
+  ["M12", [
+    ["demo/src/lib.rt", "status == 200", "status == 201"],
+    ["demo/specs/Lib.antt", "ok n = eqb n 200", "ok n = eqb n 201"]
+  ]]
+]

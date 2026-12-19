@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, and so are a bounded tokenizer that splits a whole JSON text into exact source ranges and a bounded document recognizer (`json::parse`) that checks arrays and objects are well formed, with a separate proof that everything it accepts fits an independent grammar for whole documents. Looking up one Boolean member of a root object (`json::lookup_bool`) is proven against both an executable specification and an independent meaning defined on that grammar. The demo programs are not done yet. Rattle itself is an unaudited research preview.
+> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, and so are a bounded tokenizer that splits a whole JSON text into exact source ranges and a bounded document recognizer (`json::parse`) that checks arrays and objects are well formed, with a separate proof that everything it accepts fits an independent grammar for whole documents. Looking up one Boolean member of a root object (`json::lookup_bool`) is proven against both an executable specification and an independent meaning defined on that grammar. A GitHub GET demo program (`//demo/get:get`) now works end to end: it fetched two real pull requests over HTTPS and printed `merged=true` and `merged=false`; its verdict is conditional on the same one TLS axiom. The POST demo is not done yet. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -553,6 +553,66 @@ What was only tested (no proof covers the C code, BearSSL or TLS):
 
 The network test is run by hand; CI does not depend on the network.
 
+### `demo`: GitHub GET demo (conditional verdict, run live)
+
+`bazel-bin/demo/get/get URL` accepts exactly two compiled-in URLs,
+`https://api.github.com/repos/mikamika06/awesome-rattle/pulls/8` and
+`https://api.github.com/repos/anthropics/rattle/pulls/14` (any other
+argument exits 64 with no output). It builds the GET request with
+three fixed headers (`User-Agent`, `Accept`,
+`X-GitHub-Api-Version: 2022-11-28`), fetches it through `tls::fetch`,
+parses the reply with `response::parse_closed`, and looks up the root
+`merged` member with `json::lookup_bool`. It prints `merged=true` or
+`merged=false` plus a newline and exits 0, or prints nothing and exits
+67 (framing rejected), 68 (status other than 200), 69 (no unique
+Boolean `merged`) or 1–14 (transport error). No byte from the response
+is ever copied to stdout.
+
+What the compiler checked (`//demo:demo`, FFI-free):
+
+- **Exact plan.** `plan(wire)` returns exactly the exit code and the
+  whole stdout byte string that the executable specification
+  ([`demo/specs/Lib.antt`](demo/specs/Lib.antt)) gives for those bytes.
+- **Independent safety** ([`demo/specs/Safety.antt`](demo/specs/Safety.antt)):
+  for every input, either the output is a success line and there is an
+  accepted complete response (with the response parser's own safety
+  theorem), status exactly 200 and a unique decoded root Boolean
+  `merged` (the JSON lookup's independent meaning) matching the line,
+  or the exit code is 67/68/69 and the output is empty.
+- **The executable** `//demo/get:get` proves no panics and an exit-code
+  bound for its `run`, and its verdict names exactly one axiom,
+  `tls::ffi::https_exchange`, byte-identical to
+  [`tls/expected.verdict.axioms`](tls/expected.verdict.axioms)
+  (checked by `scripts/check-tls-axioms.sh` with the other three
+  inventories).
+- **Tests and mutations.** 7 test functions passed (2 request byte
+  checks, 6 rejected destinations, 23 canned responses: 6 successes,
+  6 framing, 4 status and 7 field failures, checked separately by
+  `tests/fixtures/demo.py`). Twelve deliberate changes (M01–M12,
+  [MUTATIONS.md](MUTATIONS.md)) were each rejected. M12 changes the
+  code and its executable specification together to accept status
+  201: with `Safety.antt` removed it **compiled and proved** (we ran
+  that control); with it present it is rejected at `Safety.antt:43`.
+
+What was only run (no proof covers TLS, the C code, GitHub or the
+network): on 2026-12-19 at 23:10 UTC, `tests/demo-network.sh` on the
+build machine printed `PASS: demo-network 2 cases`: exit 0 with exactly
+`merged=true\n` for awesome-rattle#8 (merged) and `merged=false\n` for
+anthropics/rattle#14 (closed without merge). The binary's SHA-256 was
+`3f46c433…6b7e`. Four bad-argument runs of the real binary exited 64
+with empty output. These are live public facts that can change.
+
+How it was written: Codex wrote all the demo files in one round.
+The first `demo.dev` run proved every function except `interpret`,
+whose success branch the default tactic could not finish. Claude split
+the field lookup into its own function `field` (same behavior; the
+executable specification gained a matching `field` abbreviation) and
+wrote the remaining step by hand in
+[`demo/proofs/Lib.antt`](demo/proofs/Lib.antt): rewrite the parse
+result with the matched `Some` value, then show an accepted
+status-200 reply selects the lookup. No contract was weakened. Codex's
+predicted location for M12 matched the run.
+
 ### `ffi_smoke`: C call with a named axiom (toolchain check, not TLS)
 
 Before any TLS code, `ffi_smoke/` checks the foreign-code path the TLS
@@ -605,7 +665,7 @@ planned mutations were all rejected at the goals Codex predicted. The string pie
 files compiled and proved on the first run with no edits, and all eleven
 string mutations were rejected at the goals it predicted.
 
-Run `python3 -B tests/fixtures/urls.py`, `requests.py`, `responses.py` and `json_cases.py`
+Run `python3 -B tests/fixtures/urls.py`, `requests.py`, `responses.py`, `json_cases.py` and `demo.py`
 to check the expected answers.
 Those commands do not execute the Rattle code. The Rattle test target
 and proof builds above check the implementation.
@@ -623,6 +683,7 @@ and proof builds above check the implementation.
    strings with short and `\uXXXX` escapes, a bounded tokenizer, array/object
    structure and Boolean root-member lookup done; grammar completeness not proven)*
 5. Demonstrate a public API request and automate independent proof checks.
+   *(GET demo done: live GitHub run recorded above; POST demo not done.)*
    *(CI started: [GitHub Actions](.github/workflows/check.yml) rechecks the
    FFI-free crates from source with the public toolchain image on a free
    runner; the URL-only run took 14.5 minutes and URL plus request took

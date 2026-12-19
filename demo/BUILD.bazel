@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "demo",
+    deps = [
+        "//json:json",
+        "//request:request",
+        "//response:response",
+        "//url:url",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "demo_test",
+    crate = ":demo",
+    size = "small",
+)

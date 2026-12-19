@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Executable policy for the GitHub GET demo.
+
+pub mod Safety
+
+from Rattle.url.specs use Parts
+from Rattle.request.specs use Header, build
+from Rattle.response.specs use Bytes, Reply, parse
+from Rattle.json.specs.Lookup use lookup_bool
+from Rattle.core.specs.Traits.Cmp use list_eq
+from RattleOwnership.References use RefValue
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [], cond, true, false, eqb, ℕ, ◌∷◌
+from text.TextBytes use bytes
+
+-- Exact matching of the entire argv byte string.
+
+abbrev pub same : Bytes → Bytes → Bool
+same = list_eq eqb
+
+abbrev pub awesome : Bytes
+awesome = bytes "https://api.github.com/repos/mikamika06/awesome-rattle/pulls/8"
+
+abbrev pub rattle_pr : Bytes
+rattle_pr = bytes "https://api.github.com/repos/anthropics/rattle/pulls/14"
+
+abbrev pub endpoint : Bytes → Option Bytes
+endpoint raw =
+    cond (same raw awesome) (Some awesome)
+      (cond (same raw rattle_pr) (Some rattle_pr) None)
+
+abbrev pub header : Bytes → Bytes → Header
+header name value = (record { now = name }, record { now = value })
+
+abbrev pub headers : List Header
+headers =
+    [ header (bytes "User-Agent") (bytes "rattle-https-tls-demo"),
+      header (bytes "Accept") (bytes "application/vnd.github+json"),
+      header (bytes "X-GitHub-Api-Version") (bytes "2022-11-28") ]
+
+abbrev pub github_get : Parts → Option Bytes
+github_get u = build false u headers []
+
+-- Framing is checked first. A failed HTTP status never selects a field.
+
+pub data Outcome : Type 0 where
+  Framing : Outcome
+  Status : Outcome
+  Field : Outcome
+  Merged : Bool → Outcome
+
+abbrev pub ok : ℕ → Bool
+ok n = eqb n 200
+
+abbrev pub classify : Option Bool → Outcome
+classify None = Field
+classify (Some b) = Merged b
+
+abbrev pub field : Bytes → Outcome
+field body = classify (lookup_bool body (bytes "merged"))
+
+abbrev pub assess : Option Reply → Outcome
+assess None = Framing
+assess (Some r) =
+    cond (ok r.head.status)
+      (field r.body)
+      Status
+
+abbrev pub interpret : Bytes → Outcome
+interpret wire = assess (parse true wire)
+
+abbrev pub code : Outcome → ℕ
+code Framing = 67
+code Status = 68
+code Field = 69
+code (Merged _) = 0
+
+abbrev pub line : Outcome → Bytes
+line Framing = []
+line Status = []
+line Field = []
+line (Merged b) = cond b (bytes "merged=true\n") (bytes "merged=false\n")

@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Exact byte comparison adapted from json/proofs/Lib.antt.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Traits.CmpLists use nat_eq_is_eqb
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.demo.crate.needs use same-returns-goal, interpret-returns-goal
+from Rattle.demo.specs use ok, field, assess, Status
+from Rattle.response.specs use Reply, reply, pack
+from Rattle.std.specs.Borrow use contents
+from RattleGenerated.Prelude use Bool, ℕ, Some, cond, true, ◌≡◌
+from std.Path use ap, sym, ◌∙◌
+
+pub same-returns {𝓁} : same-returns-goal {𝓁}
+same-returns it =
+    it.eq.ensures.value
+    ∙ ap (λ (f : ℕ → ℕ → Bool).
+        list_eq f it.args.left.now it.args.right.now)
+        nat_eq_is_eqb
+
+-- An accepted HTTP 200 reply selects the field lookup.
+assess_ok :
+    (r : Reply) → ok r.head.status ≡ true → assess (Some r) ≡ field r.body
+assess_ok r hit = ap (λ (c : Bool). cond c (field r.body) Status) hit
+
+-- The tactic does not combine the parse result with the matched variant.
+pub interpret-returns {𝓁} : interpret-returns-goal {𝓁}
+interpret-returns known =
+    let p1 = rw known.in-Some.is at known.parse_closed-reply.ensures.value in
+    let p2 = rw known.fields_of-reply.is at p1 in
+    let p3 = rw known.fields_of-reply-head.is at p2 in
+    let h = known.fields_of-reply-head in
+    let r : Reply =
+      reply (pack h.status h.reason.now h.headers.now h.framing)
+        (contents known.fields_of-reply.body) in
+    let okt : ok h.status ≡ true =
+      sym known.ok.ensures.value ∙ known.if-not-ok.is in
+    known.field.ensures.value
+    ∙ ap field known.as_ref.ensures.value
+    ∙ sym (assess_ok r okt)
+    ∙ ap assess p3

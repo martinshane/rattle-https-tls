@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A success line must report a unique decoded Boolean from an
+-- accepted HTTP 200 response. Errors select no bytes.
+
+from Rattle.demo.specs use
+    Outcome, Framing, Status, Field, Merged,
+    ok, classify, assess, interpret, code, line
+from Rattle.response.specs use Bytes, Reply, parse
+from Rattle.response.specs.Safety use Safe, parse_safe
+from Rattle.json.specs.Lookup use lookup_bool
+from Rattle.json.specs.LookupSound use UniqueBool, lookup_out
+from RattleGenerated.Prelude use
+    Bool, Option, Some, None, [], cond, true, false, refl, ℕ, ◌≡◌
+from native.Bool use eqb-eq-true_iff
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use subst, sym
+from text.TextBytes use bytes
+
+abbrev pub Published : Bytes → ℕ → Bytes → Type 0
+Published wire rc out =
+    (r : Reply)
+    × (b : Bool)
+    × (parse true wire ≡ Some r)
+    × Safe true wire r
+    × (r.head.status ≡ 200)
+    × UniqueBool r.body (bytes "merged") b
+    × (rc ≡ 0)
+    × (out ≡ cond b (bytes "merged=true\n") (bytes "merged=false\n"))
+
+abbrev pub Silent : ℕ → Bytes → Type 0
+Silent rc out =
+    ((rc ≡ 67) ⊎ ((rc ≡ 68) ⊎ (rc ≡ 69))) × (out ≡ [])
+
+abbrev pub Policy : Bytes → ℕ → Bytes → Type 0
+Policy wire rc out = Published wire rc out ⊎ Silent rc out
+
+abbrev Meets : Bytes → Outcome → Type 0
+Meets wire decision = Policy wire (code decision) (line decision)
+
+status_exact :
+    (n : ℕ) → ok n ≡ true → n ≡ 200
+status_exact n hit = (eqb-eq-true_iff n 200).0 hit
+
+field_safe :
+    (wire : Bytes) (r : Reply) (choice : Option Bool)
+    → parse true wire ≡ Some r
+    → r.head.status ≡ 200
+    → lookup_bool r.body (bytes "merged") ≡ choice
+    → Meets wire (classify choice)
+field_safe _ _ None _ _ _ = inr (inr (inr refl), refl)
+field_safe wire r (Some b) parsed status hit =
+    inl (r, b, parsed, parse_safe true wire r parsed, status,
+         lookup_out r.body (bytes "merged") b hit, refl, refl)
+
+status_safe :
+    (wire : Bytes) (r : Reply) (accepted : Bool)
+    → parse true wire ≡ Some r
+    → ok r.head.status ≡ accepted
+    → Meets wire
+        (cond accepted (classify (lookup_bool r.body (bytes "merged"))) Status)
+status_safe _ _ false _ _ = inr (inr (inl refl), refl)
+status_safe wire r true parsed hit =
+    field_safe wire r (lookup_bool r.body (bytes "merged"))
+      parsed (status_exact r.head.status hit) refl
+
+assess_safe :
+    (wire : Bytes) (candidate : Option Reply)
+    → parse true wire ≡ candidate
+    → Meets wire (assess candidate)
+assess_safe _ None _ = inr (inl refl, refl)
+assess_safe wire (Some r) parsed =
+    status_safe wire r (ok r.head.status) parsed refl
+
+pub plan_safe :
+    (wire : Bytes)
+    → Policy wire (code (interpret wire)) (line (interpret wire))
+plan_safe wire = assess_safe wire (parse true wire) refl
+
+-- The two equalities are exactly plan's status and output clauses.
+
+pub result_safe :
+    (wire : Bytes) (rc : ℕ) (out : Bytes)
+    → rc ≡ code (interpret wire)
+    → out ≡ line (interpret wire)
+    → Policy wire rc out
+result_safe wire rc out status output =
+    subst (Policy wire rc) (sym output)
+      (subst (λ n. Policy wire n (line (interpret wire))) (sym status)
+        (plan_safe wire))
