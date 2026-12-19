@@ -16,6 +16,7 @@ pub mod Strings
 pub mod StringGrammar
 pub mod Tape
 pub mod TapeGrammar
+pub mod Document
 
 from RattleGenerated.Prelude use
     Bool, List, Option, None, Some, [],

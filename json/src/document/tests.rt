@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! First 62 calls are complete JSONTestSuite files.
+//! JSONTestSuite Copyright (c) 2016 Nicolas Seriot.
+//! See tests/fixtures/JSONTestSuite.LICENSE.
+
+use super::{Action, Frame, key};
+use crate::{Kind, parse};
+
+fn yes(raw: &[u8]) {
+    let doc = parse(raw).unwrap();
+    assert!(doc.input() == raw);
+    assert!(!doc.tokens().is_empty());
+}
+
+fn bad(raw: &[u8]) {
+    assert!(parse(raw).is_none());
+}
+
+#[test]
+fn literal_catalog() {
+    // BEGIN JSON DOCUMENT CATALOG
+
+    yes(b"false");
+    yes(b"42");
+    yes(b"-0.1");
+    yes(b"null");
+    yes(b"true");
+    bad(b" ");
+    bad(b"2@");
+    bad(b"");
+    bad(b"\xef\xbb\xbf");
+    yes(b"[0e+1]");
+    yes(b"[1E-2]");
+    yes(b"[123.456e78]");
+    yes(b"[-0]");
+    yes(b"[ 4]");
+    bad(b"[+1]");
+    bad(b"[-01]");
+    bad(b"[0e+]");
+    bad(b"[1.]");
+    bad(b"[NaN]");
+    bad(b"[Infinity]");
+    bad(b"[nul]");
+    yes(b"[123123e100000]");
+    yes(b"[123.456e-789]");
+    yes(b"[100000000000000000000]");
+    bad(b"\xef\xbb\xbf{}");
+    bad(b"[\"\\ud800\"]");
+    bad(b"[\"\\uDFAA\"]");
+    yes(b"[\"\\uD801\\udc37\"]");
+    yes(b"\"asd\"");
+    yes(b"\"\"");
+    yes(b"\" \"");
+    yes(b"[\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"]");
+    yes(b"[\"\\\\n\"]");
+    yes(b"[\"\xf4\x8f\xbf\xbf\"]");
+    yes(b"[\"\x7f\"]");
+    yes(b"[\"\xe2\x82\xac\xf0\x9d\x84\x9e\"]");
+    bad(b"\"");
+    bad(b"\"\"x");
+    bad(b"[\"\\x00\"]");
+    bad(b"[\"\\\"]");
+    bad(b"[\"\\a\"]");
+    bad(b"[\"a\x00a\"]");
+    bad(b"[\"new\x0aline\"]");
+    bad(b"[\"\xed\xa0\x80\"]");
+
+    // json_documents.txt
+    yes(b"[]");
+    yes(b"[[]   ]");
+    yes(b"[null, 1, \"1\", {}]");
+    yes(b"[1,null,null,null,2]");
+    yes(b"{\"asd\":\"sdf\"}");
+    yes(b"{}");
+    yes(b"{\"a\":\"b\",\"a\":\"c\"}");
+    yes(b"{\"\":0}");
+    yes(b" [] ");
+    bad(b"[1,,2]");
+    bad(b"[\"\",]");
+    bad(b"[   , \"\"]");
+    bad(b"[\"x\"");
+    bad(b"{1:1}");
+    bad(b"{\"id\":0,}");
+    bad(b"{\"a\":");
+    bad(b"{\"x\"::\"b\"}");
+    bad(b"{\"a\": true} \"x\"");
+
+    // Local structure cases.
+    yes(b" \t{\"merged\":true}\r\n");
+    yes(b"{\"merged\":true,\"mer\\u0067ed\":false}");
+    yes(b"{\"k\":{\"merged\":false},\"merged\":true}");
+    yes(b"[false,true,null,{},[]]");
+    yes(b"{\"a\":[{\"b\":0},{}],\"c\":[1,2]}");
+    yes(b"[\"\\\"\",\"\\\\\",\"[{}],:\"]");
+    yes(b"{\"\\uD800\\uDC00\":\"\\u0000\"}");
+    yes(b"\r\n[ 0 , -0.25e+4 , \"\" ]\t");
+    yes(b"{\"\xe2\x82\xac\": [true,null,{\"\":[]}]}");
+
+    bad(b"\r\n\t ");
+    bad(b"true false");
+    bad(b"0 1");
+    bad(b"1\"x\"");
+    bad(b"\"x\"\"y\"");
+    bad(b"{}[]");
+    bad(b"[0]null");
+    bad(b"]");
+    bad(b"}");
+    bad(b",");
+    bad(b":");
+    bad(b"[");
+    bad(b"{");
+    bad(b"[}");
+    bad(b"{]");
+    bad(b"[1}");
+    bad(b"{\"k\":1]");
+    bad(b"[1,]");
+    bad(b"[1 2]");
+    bad(b"[:]");
+    bad(b"[[],]");
+    bad(b"{,}");
+    bad(b"{true:null}");
+    bad(b"{\"a\"}");
+    bad(b"{\"a\" true}");
+    bad(b"{\"a\":}");
+    bad(b"{\"a\":0 \"b\":1}");
+    bad(b"{\"a\":0,,\"b\":1}");
+    bad(b"{\"merged\":true,\"broken\":[0,]}");
+
+    // END JSON DOCUMENT CATALOG
+}
+
+#[test]
+fn retained_keys() {
+    let raw = b"{\"merged\":true,\"mer\\u0067ed\":false}";
+    let doc = parse(raw).unwrap();
+    let ts = doc.tokens();
+
+    assert!(ts.len() == 9);
+
+    match ts[1].kind {
+        Kind::Text(s) => assert!(s == b"merged"),
+        _ => assert!(false),
+    }
+    match ts[5].kind {
+        Kind::Text(s) => assert!(s == b"mer\\u0067ed"),
+        _ => assert!(false),
+    }
+}
+
+fn check(raw: &[u8], ok: bool) {
+    if ok {
+        yes(raw);
+    } else {
+        bad(raw);
+    }
+}
+
+fn depth(n: usize, open: &[u8], close: u8, ok: bool) {
+    let mut raw = Vec::new();
+    for _ in 0..n {
+        raw.extend_from_bytes(open);
+    }
+    raw.push(b'0');
+    raw.extend_with_copies(close, n);
+    check(raw.as_slice(), ok);
+}
+
+#[test]
+fn depth_boundaries() {
+    depth(63, b"[", b']', true);
+    depth(64, b"[", b']', true);
+    depth(65, b"[", b']', false);
+    depth(63, b"{\"k\":", b'}', true);
+    depth(64, b"{\"k\":", b'}', true);
+    depth(65, b"{\"k\":", b'}', false);
+}
+
+fn array(raw: &mut Vec<u8>, n: usize) {
+    raw.extend_from_bytes(b"[0");
+    for _ in 1..n {
+        raw.extend_from_bytes(b",0");
+    }
+    raw.push(b']');
+}
+
+fn elements(n: usize, ok: bool) {
+    let mut raw = Vec::new();
+    array(&mut raw, n);
+    check(raw.as_slice(), ok);
+}
+
+#[test]
+fn array_boundaries() {
+    elements(16383, true);
+    elements(16384, true);
+    elements(16385, false);
+}
+
+fn members(n: usize, ok: bool) {
+    let mut raw = Vec::new();
+    raw.extend_from_bytes(b"{\"\":0");
+    for _ in 1..n {
+        raw.extend_from_bytes(b",\"\":0");
+    }
+    raw.push(b'}');
+    check(raw.as_slice(), ok);
+}
+
+#[test]
+fn object_boundaries() {
+    members(16383, true);
+    members(16384, false);
+    members(16385, false);
+
+    // The token cap fires first. Exercise the structural guard alone.
+    match key(Kind::Text(b""), 16383) {
+        Action::Shift(Frame::Colon(n)) => assert!(n == 16384),
+        _ => assert!(false),
+    }
+    match key(Kind::Text(b""), 16384) {
+        Action::Reject => {}
+        _ => assert!(false),
+    }
+}
+
+fn combined(n: usize, extra: bool, ok: bool) {
+    let mut raw = Vec::new();
+    raw.push(b'[');
+    array(&mut raw, 16384);
+    raw.push(b',');
+    array(&mut raw, n);
+    if extra {
+        raw.extend_from_bytes(b",[]");
+    }
+    raw.push(b']');
+    check(raw.as_slice(), ok);
+}
+
+#[test]
+fn token_boundaries() {
+    combined(16381, false, true);
+    combined(16380, true, true);
+    combined(16382, false, false);
+}

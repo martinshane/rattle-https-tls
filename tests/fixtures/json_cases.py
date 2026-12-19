@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Independent bounded JSON oracle and Rattle atom, string and tape fixture audit.
+"""Independent bounded JSON oracle and Rattle atom, string, tape and document fixture audit.
 
 Run from the repository root:
 
@@ -429,6 +429,85 @@ def suite(lines, atoms, strings, checkout=None):
           " 1 BOM object")
 
 
+def document_result(raw):
+    return ("yes",) if accepted(raw) else ("bad",)
+
+
+def documents(lines, cases, checkout):
+    extra = (HERE / "json_documents.txt").read_text().splitlines()
+    if len(extra) != 18:
+        raise AssertionError(len(extra))
+
+    names = set()
+    originals = set()
+    passed = 0
+
+    for i, line in enumerate(lines + extra):
+        name, digest, text = line.split()
+        raw = b"" if text == "-" else bytes.fromhex(text)
+
+        if name in names or raw in originals:
+            raise AssertionError(("duplicate document", name))
+
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise AssertionError(("hash", name))
+
+        if checkout and (checkout / "test_parsing" / name).read_bytes() != raw:
+            raise AssertionError(("upstream document", name))
+
+        names.add(name)
+        originals.add(raw)
+
+        if i >= len(lines):
+            if not name.startswith(("y_", "n_")) or lexical(raw)[0] != "tape":
+                raise AssertionError(("structural fixture", name))
+            want = name.startswith("y_")
+        else:
+            # suite() has already checked the original y/n/i decisions.
+            want = accepted(raw)
+
+        if cases.get(raw) != (("yes",) if want else ("bad",)):
+            raise AssertionError(("complete document", name))
+
+        passed += want
+
+    if (len(originals), passed) != (62, 31):
+        raise AssertionError((len(originals), passed))
+
+    print("JSONTestSuite document PASS 62 complete inputs, 31 accepted, 31 rejected")
+
+
+def document_boundaries():
+    count = 0
+
+    def check(raw, want, size=None):
+        nonlocal count
+        if accepted(raw) != want:
+            raise AssertionError(("document boundary", len(raw), want))
+        if size is not None:
+            # Count independently of the production tape cap.
+            value = json.loads(raw, object_pairs_hook=Pairs)
+            if tokens(value) != size:
+                raise AssertionError(("token count", size))
+        count += 1
+
+    for n in (63, 64, 65):
+        check(b"[" * n + b"0" + b"]" * n, n <= 64)
+        check(b'{"k":' * n + b"0" + b"}" * n, n <= 64)
+
+    for n in (16383, 16384, 16385):
+        check(many(n), n <= 16384)
+        check(b'{' + b'"":0,' * (n - 1) + b'"":0}', n <= 16383,
+              4 * n + 1 if n <= 16384 else None)
+
+    for n, extra, size in [(16381, b"", 65535), (16380, b",[]", 65536),
+                           (16382, b"", 65537)]:
+        raw = b"[" + many(16384) + b"," + many(n) + extra + b"]"
+        check(raw, size <= 65536, size)
+
+    print("JSON document boundaries PASS", count)
+
+
 def many(n):
     return b"[" + b"0," * (n - 1) + b"0]"
 
@@ -562,6 +641,18 @@ def main():
 
     print("JSONTestSuite tape PASS 44 complete inputs, 24 tokenized, 20 rejected")
     tape_boundaries()
+
+    cases = read(SOURCE.parent / "document" / "tests.rt",
+                 "DOCUMENT", document_result)
+    passed = sum(v == ("yes",) for v in cases.values())
+    tokenized = sum(lexical(raw)[0] == "tape" for raw in cases)
+
+    if (len(cases), passed, tokenized) != (100, 40, 80):
+        raise AssertionError((len(cases), passed, tokenized))
+
+    print("JSON document catalog PASS 100 cases, 40 accepted, 60 rejected")
+    documents(lines, cases, checkout)
+    document_boundaries()
     boundaries()
 
     print("JSONTestSuite revision", REVISION)

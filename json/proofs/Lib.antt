@@ -23,12 +23,15 @@ from Rattle.json.crate.needs use
     unicode-scalar-returns-goal,
     scan-same-returns-goal,
     strings-utf8-returns-goal,
-    strings-checked-returns-goal
+    strings-checked-returns-goal,
+    document-impl-Document-a-input-returns-clause-valid-goal,
+    document-impl-Document-a-tokens-returns-clause-valid-goal
 
 from Rattle.json.specs use
     Bytes, empty
 
 from Rattle.json.specs.Strings use checked
+from Rattle.json.specs.Document use Parsed, Valid
 from RattleOwnership.References use RefValue
 
 from RattleGenerated.Prelude use
@@ -36,7 +39,7 @@ from RattleGenerated.Prelude use
     cond, eqb, false, length, refl, true, ℕ,
     ◌∷◌, ◌≡◌
 
-from std.Path use ap, sym, ◌∙◌
+from std.Path use ap, subst, sym, ◌∙◌
 
 pub empty_eq :
     (xs : Bytes)
@@ -140,3 +143,22 @@ strings-checked-returns it =
     ∙ owned it.args.raw
         it.from_utf8.result
         it.from_utf8.ensures.value
+
+-- ---- Document getters
+
+-- Each getter returns a field of a document whose private ghost
+-- invariant already records Valid for exactly those two fields.
+
+pub document-impl-Document-a-input-returns-clause-valid {𝓁} :
+    document-impl-Document-a-input-returns-clause-valid-goal {𝓁}
+document-impl-Document-a-input-returns-clause-valid known =
+    subst (λ (d : Parsed). Valid d.input d.tokens)
+        (sym known.fields_of-self.is)
+        known.invariant_of-self.valid
+
+pub document-impl-Document-a-tokens-returns-clause-valid {𝓁} :
+    document-impl-Document-a-tokens-returns-clause-valid-goal {𝓁}
+document-impl-Document-a-tokens-returns-clause-valid known =
+    subst (λ (d : Parsed). Valid d.input d.tokens)
+        (sym known.fields_of-self.is)
+        known.invariant_of-self.valid

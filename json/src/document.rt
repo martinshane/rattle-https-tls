@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A single pass over the complete lexical tape.
+
+use crate::{Kind, Token, lex};
+use std::marker::Model;
+
+ghost { use Rattle.json.specs.Document as model };
+
+#[cfg(test)]
+mod tests;
+
+// The active state is local. Each open container has one saved
+// continuation in the vector, including a root container.
+#[derive(Clone, Copy)]
+enum Frame {
+    Root,
+    Done,
+    ArrayStart,
+    ArrayItem(usize),
+    ArrayEnd(usize),
+    ObjectStart,
+    ObjectKey(usize),
+    Colon(usize),
+    Member(usize),
+    ObjectEnd(usize),
+}
+
+impl Model for Frame {
+    ghost Value = { model.Frame };
+    ghost Root = { model.Root };
+    ghost Done = { model.Done };
+    ghost ArrayStart = { model.ArrayStart };
+    ghost ArrayItem = { model.ArrayItem };
+    ghost ArrayEnd = { model.ArrayEnd };
+    ghost ObjectStart = { model.ObjectStart };
+    ghost ObjectKey = { model.ObjectKey };
+    ghost Colon = { model.Colon };
+    ghost Member = { model.Member };
+    ghost ObjectEnd = { model.ObjectEnd };
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Reject,
+    Shift(Frame),
+    Nest(Frame, Frame),
+    Close,
+}
+
+impl Model for Action {
+    ghost Value = { model.Action };
+    ghost Reject = { model.Reject };
+    ghost Shift = { model.Shift };
+    ghost Nest = { model.Nest };
+    ghost Close = { model.Close };
+}
+
+#[total]
+fn mark(kind: Kind<'_>, byte: u8) -> bool
+    ensures { result ≡ model.mark kind byte }
+{
+    match kind {
+        Kind::Mark(b) => b == byte,
+        _ => false,
+    }
+}
+
+// Scalars complete immediately. For containers save the state that
+// will apply after the matching closing delimiter.
+#[total]
+fn value(kind: Kind<'_>, after: Frame) -> Action
+    ensures { result ≡ model.value kind after }
+{
+    match kind {
+        Kind::Mark(b) => {
+            if b == b'[' {
+                return Action::Nest(after, Frame::ArrayStart);
+            }
+            if b == b'{' {
+                return Action::Nest(after, Frame::ObjectStart);
+            }
+            Action::Reject
+        }
+        Kind::Text(_) => Action::Shift(after),
+        Kind::Primitive(_) => Action::Shift(after),
+    }
+}
+
+#[total]
+fn slot(n: usize) -> bool
+    ensures exact { result ≡ model.slot n }
+    ensures fits { result ≡ true → n + 1 ≤ 16384 }
+{
+    n < 16384
+}
+
+#[total]
+fn item(kind: Kind<'_>, n: usize) -> Action
+    ensures { result ≡ model.item kind n }
+{
+    if !slot(n) {
+        return Action::Reject;
+    }
+
+    value(kind, Frame::ArrayEnd(n + 1))
+}
+
+// Charge the member once, at its key, including duplicate names.
+#[total]
+fn key(kind: Kind<'_>, n: usize) -> Action
+    ensures { result ≡ model.key kind n }
+{
+    if !slot(n) {
+        return Action::Reject;
+    }
+
+    match kind {
+        Kind::Text(_) => Action::Shift(Frame::Colon(n + 1)),
+        _ => Action::Reject,
+    }
+}
+
+#[total]
+fn separator(kind: Kind<'_>, end: u8, more: Frame) -> Action
+    ensures { result ≡ model.separator kind end more }
+{
+    if mark(kind, end) {
+        return Action::Close;
+    }
+
+    if mark(kind, b',') {
+        return Action::Shift(more);
+    }
+
+    Action::Reject
+}
+
+#[total]
+fn choose(current: Frame, kind: Kind<'_>) -> Action
+    ensures { result ≡ model.choose current kind }
+{
+    match current {
+        Frame::Root => value(kind, Frame::Done),
+        Frame::Done => Action::Reject,
+        Frame::ArrayStart => {
+            if mark(kind, b']') {
+                Action::Close
+            } else {
+                item(kind, 0)
+            }
+        }
+        Frame::ArrayItem(n) => item(kind, n),
+        Frame::ArrayEnd(n) => separator(kind, b']', Frame::ArrayItem(n)),
+        Frame::ObjectStart => {
+            if mark(kind, b'}') {
+                Action::Close
+            } else {
+                key(kind, 0)
+            }
+        }
+        Frame::ObjectKey(n) => key(kind, n),
+        Frame::Colon(n) => {
+            if mark(kind, b':') {
+                Action::Shift(Frame::Member(n))
+            } else {
+                Action::Reject
+            }
+        }
+        Frame::Member(n) => value(kind, Frame::ObjectEnd(n)),
+        Frame::ObjectEnd(n) => separator(kind, b'}', Frame::ObjectKey(n)),
+    }
+}
+
+#[total]
+fn execute(action: Action, stack: &mut Vec<Frame>) -> Option<Frame>
+    ensures next { result ≡ model.next action stack.old }
+    ensures saved { stack.new ≡ model.saved action stack.old }
+    ensures depth { length stack.old ≤ 64 → length stack.new ≤ 64 }
+{
+    match action {
+        Action::Reject => None,
+        Action::Shift(next) => Some(next),
+        Action::Nest(parent, child) => {
+            if stack.len() >= 64 {
+                return None;
+            }
+            stack.push(parent);
+            Some(child)
+        }
+        Action::Close => stack.pop(),
+    }
+}
+
+#[total]
+fn done(current: Frame) -> bool
+    ensures { result ≡ model.done current }
+{
+    match current {
+        Frame::Done => true,
+        _ => false,
+    }
+}
+
+#[total]
+fn accepts(tokens: &[Token<'_>]) -> bool
+    ensures { result ≡ model.accepts tokens.now }
+{
+    let mut stack = Vec::new();
+    let mut current = Frame::Root;
+
+    for token in tokens {
+        let action = choose(current, token.kind);
+        let Some(next) = execute(action, &mut stack) else {
+            return false;
+        };
+        current = next;
+    }
+
+    done(current) && stack.is_empty()
+}
+
+/// Original source and the complete validated tape, in source order.
+#[derive(Drop)]
+pub struct Document<'a> {
+    input: &'a [u8],
+    tokens: Vec<Token<'a>>,
+
+    ghost valid: { model.Valid input.now tokens },
+}
+
+impl<'a> Model for Document<'a> {
+    ghost Value = { model.Parsed };
+    ghost Document = { λ input tokens. model.pack input.now tokens };
+}
+
+impl<'a> Document<'a> {
+    #[total]
+    pub fn input(&self) -> &'a [u8]
+        ensures same { result.now ≡ self.now.input }
+        ensures valid { model.Valid self.now.input self.now.tokens }
+    {
+        self.input
+    }
+
+    #[total]
+    pub fn tokens(&self) -> &[Token<'a>]
+        ensures same { result.now ≡ self.now.tokens }
+        ensures valid { model.Valid self.now.input self.now.tokens }
+    {
+        self.tokens.as_slice()
+    }
+}
+
+/// Accept one complete bounded JSON value. Keys remain in source order.
+/// No decoding, comparison or deduplication of keys in this pass.
+#[total]
+pub fn parse<'a>(input: &'a [u8]) -> Option<Document<'a>>
+    ensures { result ≡ model.parse input.now }
+{
+    let tokens = lex(input)?;
+
+    if !accepts(tokens.as_slice()) {
+        return None;
+    }
+
+    Some(Document { input, tokens })
+}

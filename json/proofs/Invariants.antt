@@ -13,10 +13,12 @@ from Prim.Native.Nat use suc
 from Rattle.json.specs.Unicode use hex_digits
 
 use Rattle.json.specs.Tape as tape
+use Rattle.json.specs.Document as doc
 
 from Rattle.json.crate.given use
     tape-tail-given,
     tape-walk-given,
+    document-accepts-given,
     unicode-digits-given,
     scan-left-given,
     scan-digits-given,
@@ -31,7 +33,7 @@ from Rattle.json.specs.Strings use
     closing, run, pump
 
 from RattleGenerated.Prelude use
-    [], false, length, ◌≡◌
+    [], false, length, ◌≡◌, ◌≤◌
 
 abbrev pub scan-left {𝓁} :
     scan-left-given {𝓁, _}
@@ -84,6 +86,18 @@ tape-walk = record {
       ≡ tape.run (suc now.left) (length now.args.input.now)
           now.rest.now now.out;
   build-measure = λ now. now.left;
+}
+
+-- The stack holds one continuation per open container.
+-- Running the unread suffix yields the original recognition result.
+
+abbrev pub document-accepts {𝓁} :
+    document-accepts-given {𝓁, _}
+document-accepts = record {
+  loop-token = λ now.
+      (length now.stack ≤ 64)
+      × (doc.accepts now.args.tokens.now
+          ≡ doc.run now.token-iterator now.current now.stack);
 }
 
 -- A pending escape changes how the next quotation mark is read.

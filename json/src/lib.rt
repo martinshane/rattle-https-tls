@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Bounded JSON lexical primitives.
+//! Bounded JSON documents and lexical primitives.
 //!
 //! parse_atom recognizes a complete non-string JSON primitive,
 //! including its optional surrounding JSON whitespace.
@@ -18,6 +18,7 @@ mod number;
 mod unicode;
 mod strings;
 mod tape;
+mod document;
 
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,7 @@ mod tape_tests;
 
 pub use strings::parse_string;
 pub use tape::{Kind, Token, lex};
+pub use document::{Document, parse};
 
 use std::marker::Model;
 

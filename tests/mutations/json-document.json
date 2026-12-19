@@ -1,0 +1,55 @@
+[
+  ["D01", [
+    ["json/src/document.rt", "Frame::Done => Action::Reject,", "Frame::Done => value(kind, Frame::Done),"]
+  ]],
+  ["D02", [
+    ["json/src/document.rt", "Action::Nest(after, Frame::ArrayStart)", "Action::Nest(after, Frame::ObjectStart)"]
+  ]],
+  ["D03", [
+    ["json/src/document.rt", "Frame::ArrayItem(n) => item(kind, n),", "Frame::ArrayItem(n) => if mark(kind, b']') { Action::Close } else { item(kind, n) },"]
+  ]],
+  ["D04", [
+    ["json/src/document.rt", "separator(kind, b']', Frame::ArrayItem(n))", "separator(kind, b'}', Frame::ArrayItem(n))"]
+  ]],
+  ["D05", [
+    ["json/src/document.rt", "Kind::Text(_) => Action::Shift(Frame::Colon(n + 1))", "Kind::Primitive(_) => Action::Shift(Frame::Colon(n + 1))"]
+  ]],
+  ["D06", [
+    ["json/src/document.rt", "mark(kind, b':')", "mark(kind, b';')"]
+  ]],
+  ["D07", [
+    ["json/src/document.rt", "value(kind, Frame::ObjectEnd(n))", "value(kind, Frame::ObjectKey(n))"]
+  ]],
+  ["D08", [
+    ["json/src/document.rt", "Frame::ObjectKey(n) => key(kind, n),", "Frame::ObjectKey(n) => if mark(kind, b'}') { Action::Close } else { key(kind, n) },"]
+  ]],
+  ["D09", [
+    ["json/src/document.rt", "mark(kind, b',')", "mark(kind, b':')"]
+  ]],
+  ["D10", [
+    ["json/src/document.rt", "n < 16384", "n < 16383"]
+  ]],
+  ["D11", [
+    ["json/src/document.rt", "Frame::ArrayEnd(n + 1)", "Frame::ArrayEnd(n)"]
+  ]],
+  ["D12", [
+    ["json/src/document.rt", "Action::Nest(parent, child) =>", "Action::Nest(child, parent) =>"]
+  ]],
+  ["D13", [
+    ["json/src/document.rt", "return false;", "return true;"]
+  ]],
+  ["D14", [
+    ["json/src/document.rt", "done(current) && stack.is_empty()", "done(current) || stack.is_empty()"]
+  ]],
+  ["D15", [
+    ["json/src/document.rt", "if !accepts(tokens.as_slice())", "if accepts(tokens.as_slice())"]
+  ]],
+  ["D16", [
+    ["json/src/document.rt", "n < 16384", "n < 16385"],
+    ["json/specs/Document.antt", "slot n = ltb n 16384", "slot n = ltb n 16385"]
+  ]],
+  ["D17", [
+    ["json/src/document.rt", "stack.len() >= 64", "stack.len() >= 65"],
+    ["json/specs/Document.antt", "room stack = ltb (length stack) 64", "room stack = ltb (length stack) 65"]
+  ]]
+]

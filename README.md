@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, and so is a bounded tokenizer that splits a whole JSON text into exact source ranges; checking that arrays and objects are well formed, and key lookup, are not done yet. The demo programs are not done yet. Rattle itself is an unaudited research preview.
+> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, and so are a bounded tokenizer that splits a whole JSON text into exact source ranges and a bounded document recognizer (`json::parse`) that checks arrays and objects are well formed; an independent grammar proof for whole documents, and key lookup, are not done yet. The demo programs are not done yet. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -29,7 +29,7 @@ The current scope assumes caller-supplied serialized JSON. JSON encoding and str
 | URL parsing (`https://` only, DNS hostnames, port, path, query) | **Proven** in Rattle, FFI-free (`url/`) |
 | GET and POST request construction (validated headers, bounded POST bodies) | **Proven** in Rattle, FFI-free (`request/`) |
 | HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | **Proven** in Rattle, FFI-free (`response/`) |
-| JSON parsing | **In progress:** non-string values (`null`, `true`, `false`, numbers) and strings (short and `\uXXXX` escapes) and a bounded tokenizer with exact source offsets proven in Rattle, FFI-free (`json/`); array/object structure and key lookup planned |
+| JSON parsing | **In progress:** non-string values (`null`, `true`, `false`, numbers) and strings (short and `\uXXXX` escapes) a bounded tokenizer with exact source offsets, and a bounded document recognizer (arrays/objects, depth ≤ 64) proven equal to its executable specification, FFI-free (`json/`); independent document-grammar theorem and key lookup planned |
 | TLS 1.2, certificate and hostname validation | Trusted BearSSL 0.6 (sha256-pinned) and configuration; runtime-tested, not proven |
 | Socket I/O and TLS integration | Trusted C wrapper (`tls/c/`), one named axiom; runtime-tested, not proven |
 
@@ -370,6 +370,53 @@ What the compiler checked (same setup as above):
   (`λ kind start end. model.pack kind start end`), which the compiler
   reported at `json/src/tape.rt:29`. After that it proved on the first
   build.
+
+### `json`: fifth piece, whole documents (arrays and objects)
+
+`json::parse(&[u8]) -> Option<Document>` accepts an input holding exactly
+one complete JSON value, with arrays and objects nested at most 64 deep
+and at most 16,384 entries per array or object, on top of the
+tokenizer's limits (1,048,576 bytes, 65,536 tokens). It rejects what the
+tokenizer let through: `1:2`, `[1,]`, `{"a":1,}`, a missing colon, a
+non-string key, an empty input, or a second value after the first. A
+successful `Document` keeps the original bytes and the full token list in
+source order; keys are not decoded or deduplicated yet, so
+`{"a":1,"a":2}` is accepted with both members. The check is a loop over
+the tokens with an explicit stack (one saved state per open container),
+not recursion.
+
+What the compiler checked (same setup as above):
+
+- **Exact result.** Every transition, the token loop and `parse` itself
+  return exactly what the executable specification
+  ([`json/specs/Document.antt`](json/specs/Document.antt)) returns, and a
+  returned `Document` carries a proof that its token list is the
+  tokenizer's output for its bytes and was accepted.
+- **Separate bounds.** Two contracts independent of that agreement: a
+  successful slot reservation never yields more than 16,384 entries, and
+  no transition takes the stack from at most 64 saved states to more.
+- **Not yet proven:** an independent grammar for whole documents (the
+  earlier pieces each have one). Today's guarantee is agreement with the
+  executable specification plus the two bounds; the grammar theorem is
+  the next step.
+- **Tests and mutations.** 22 JSON test functions passed (6 new,
+  including 65,535/65,536/65,537-token and 64/65-deep boundaries).
+  Seventeen deliberate changes (D01–D17, [MUTATIONS.md](MUTATIONS.md))
+  were each rejected by a named goal, and the 49 earlier J/S/E/L changes
+  were rerun and rejected again. D16 raises the entry limit to 16,385 and
+  D17 the depth limit to 65 in both the code and the executable
+  specification, so they still agree; only the separate bound contracts
+  caught them.
+- **Fixtures.** `json_cases.py` adds 100 document cases (40 accepted,
+  60 rejected) and 15 boundary cases, and runs 62 pinned JSONTestSuite
+  files (18 new, each re-hashed against the upstream archive) through its
+  own model: 31 accepted, 31 rejected.
+- **How it was written.** Codex wrote the files in one round as a
+  hash-checked edit script. The two getters (`input()`, `tokens()`) did
+  not prove automatically: the tactic did not use the struct's stored
+  invariant. Claude added two short proofs in `json/proofs/Lib.antt`
+  that carry that invariant across the struct's model; nothing in the code or
+  contracts changed.
 
 ### `tls`: HTTPS transport (trusted C, conditional verdict)
 

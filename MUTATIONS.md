@@ -488,3 +488,71 @@ The coordinated mutation would produce [0, 0).
 The existing J, S and E mutation catalogs remain applicable; all 35 were
 rerun after this change and rejected again, with the baseline restored
 (rc 0) after each catalog.
+
+## JSON document recognition — session 5
+
+The document parser validates the complete bounded lexical tape with
+an iterative structural recognizer.
+
+The active frame records the required next token. Each open container
+has one saved continuation in a vector. The machine distinguishes the
+first position in a collection from the position after a comma.
+
+Accepted documents retain the original input bytes and complete token
+sequence, including duplicate object members.
+
+The executable specification covers successful and unsuccessful
+recognition, the exact stack transitions and the complete document
+returned by the public parser.
+
+Separate contracts bound successful collection-slot reservation and
+the actual stack length after each transition. The recognition loop
+also preserves the stack-length bound.
+
+Mutation definitions are in `tests/mutations/json-document.json`.
+
+| ID | Change | Intended check | Result |
+|---|---|---|---|
+| D01 | Permit another value after a complete root | `document-choose` exact transition | Rejected: `document-choose returns` |
+| D02 | Enter object state on an opening square bracket | `document-value` exact transition | Rejected: `document-value returns-then-b-eq91` |
+| D03 | Permit a closing square bracket immediately after an array comma | `document-choose` required array item | Rejected: `document-choose returns` |
+| D04 | Use a closing brace to terminate a nonempty array | `document-choose` matching delimiter | Rejected: `document-choose returns` |
+| D05 | Accept primitive tokens in place of string keys | `document-key` exact transition | Rejected: `document-key returns` |
+| D06 | Require a semicolon in place of an object colon | `document-choose` colon transition | Rejected: `document-choose returns` |
+| D07 | Request another key immediately after a member value | `document-choose` object continuation | Rejected: `document-choose returns` |
+| D08 | Permit a closing brace immediately after an object comma | `document-choose` required object key | Rejected: `document-choose returns` |
+| D09 | Use a colon in place of a collection comma | `document-separator` exact transition | Rejected: `document-separator returns-then-mark-2` |
+| D10 | Reduce the collection bound to 16383 | `document-slot` exact result | Rejected: `document-slot returns-clause-exact` |
+| D11 | Omit the array element-count increment | `document-item` exact continuation | Rejected: `document-item returns` |
+| D12 | Exchange the saved parent and active child states | `document-execute` next frame and saved stack | Rejected: `document-execute returns-clause-next/saved` |
+| D13 | Report success on a rejected transition | `document-accepts` exact result | Rejected: `document-accepts returns-else-execute` |
+| D14 | Accept at EOF whenever either the root is complete or the stack is empty | `document-accepts` final condition | Rejected: `document-accepts returns` |
+| D15 | Invert the structural acceptance check before constructing a document | `document-parse` exact result and document invariant | Rejected: `document-parse returns-then-accepts` |
+| D16 | Coordinated increase of the collection limit to 16385 in code and executable specification | Separate `document-slot` fits clause | Rejected: `document-slot returns-clause-fits (only)` |
+| D17 | Coordinated increase of the nesting limit to 65 in code and executable specification | Separate `document-execute` depth clause | Rejected: `document-execute returns-clause-depth (only)` |
+
+D16 permits an additional slot when the current collection already
+contains 16384 entries. The separate slot contract requires every
+successful reservation to produce a count of at most 16384.
+
+D17 permits a push when 64 continuations are already stored. The
+separate stack contract requires every transition starting at a depth
+of at most 64 to leave a depth of at most 64.
+
+Both coordinated mutations preserve agreement between the changed
+executable definitions and their implementations.
+
+The token cap also constrains reachable object sizes. An object with
+16384 scalar-valued members requires at least 65537 tokens, exceeding
+the 65536-token cap. The object-count guard is therefore exercised
+directly as well as through complete document fixtures.
+
+The independent document-grammar soundness proof is a separate
+verification stage.
+
+Run 2026-12-19 on the pinned compiler (`--config=recheck`, `checked=off`):
+all 17 rejected at the goals listed, baseline restored and rebuilt (rc 0);
+the 49 earlier J/S/E/L changes were rerun and rejected again. D16 and D17
+change the code and the executable specification together, so every
+exact-agreement goal still held; only the separate `fits` and `depth`
+clauses failed (`16384 + 1 ≤ 16384` and `64 ≤ 64 → 65 ≤ 64`).

@@ -1,0 +1,143 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Executable structural recognizer. The lexical phase owns all
+-- source and spelling checks. Here each step consumes one token.
+
+from Rattle.json.specs use Bytes
+from Rattle.json.specs.Tape use
+    Kind, Mark, Text, Primitive, Tokens, lex
+
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [], cond, eqb, false,
+    length, ltb, take, true, ℕ,
+    ◌&&◌, ◌+◌, ◌-◌, ◌++◌, ◌∷◌, ◌≡◌
+
+from native.List use get_elem?
+
+pub data Frame : Type 0 where
+  Root : Frame
+  Done : Frame
+  ArrayStart : Frame
+  ArrayItem : ℕ → Frame
+  ArrayEnd : ℕ → Frame
+  ObjectStart : Frame
+  ObjectKey : ℕ → Frame
+  Colon : ℕ → Frame
+  Member : ℕ → Frame
+  ObjectEnd : ℕ → Frame
+
+pub data Action : Type 0 where
+  Reject : Action
+  Shift : Frame → Action
+  Nest : Frame → Frame → Action
+  Close : Action
+
+abbrev pub mark : Kind → ℕ → Bool
+mark (Mark b) byte = eqb b byte
+mark (Text _) _ = false
+mark (Primitive _) _ = false
+
+abbrev pub value : Kind → Frame → Action
+value (Mark b) after =
+    cond (eqb b 91) (Nest after ArrayStart)
+      (cond (eqb b 123) (Nest after ObjectStart) Reject)
+value (Text _) after = Shift after
+value (Primitive _) after = Shift after
+
+abbrev pub slot : ℕ → Bool
+slot n = ltb n 16384
+
+abbrev pub item : Kind → ℕ → Action
+item k n = cond (slot n) (value k (ArrayEnd (n + 1))) Reject
+
+abbrev pub name : Kind → ℕ → Action
+name (Mark _) _ = Reject
+name (Text _) n = Shift (Colon (n + 1))
+name (Primitive _) _ = Reject
+
+abbrev pub key : Kind → ℕ → Action
+key k n = cond (slot n) (name k n) Reject
+
+abbrev pub separator : Kind → ℕ → Frame → Action
+separator k end more =
+    cond (mark k end) Close
+      (cond (mark k 44) (Shift more) Reject)
+
+-- Only the start states allow an immediate close instead of a value
+-- or a key. The states entered after a comma require another entry.
+
+abbrev pub choose : Frame → Kind → Action
+choose Root k = value k Done
+choose Done _ = Reject
+choose ArrayStart k = cond (mark k 93) Close (item k 0)
+choose (ArrayItem n) k = item k n
+choose (ArrayEnd n) k = separator k 93 (ArrayItem n)
+choose ObjectStart k = cond (mark k 125) Close (key k 0)
+choose (ObjectKey n) k = key k n
+choose (Colon n) k = cond (mark k 58) (Shift (Member n)) Reject
+choose (Member n) k = value k (ObjectEnd n)
+choose (ObjectEnd n) k = separator k 125 (ObjectKey n)
+
+-- The vector is bottom first. Its final element is the continuation
+-- to resume on a close. A failed push leaves the vector unchanged.
+
+abbrev pub Stack : Type 0
+Stack = List Frame
+
+abbrev pub room : Stack → Bool
+room stack = ltb (length stack) 64
+
+abbrev pub next : Action → Stack → Option Frame
+next Reject _ = None
+next (Shift f) _ = Some f
+next (Nest _ child) stack = cond (room stack) (Some child) None
+next Close stack = get_elem? stack (length stack - 1)
+
+abbrev pub saved : Action → Stack → Stack
+saved Reject stack = stack
+saved (Shift _) stack = stack
+saved (Nest parent _) stack =
+    cond (room stack) (stack ++ [ parent ]) stack
+saved Close stack = take (length stack - 1) stack
+
+abbrev pub done : Frame → Bool
+done Root = false
+done Done = true
+done ArrayStart = false
+done (ArrayItem _) = false
+done (ArrayEnd _) = false
+done ObjectStart = false
+done (ObjectKey _) = false
+done (Colon _) = false
+done (Member _) = false
+done (ObjectEnd _) = false
+
+abbrev pub resume : (Frame → Stack → Bool) → Option Frame → Stack → Bool
+resume _ None _ = false
+resume later (Some f) stack = later f stack
+
+abbrev pub run : Tokens → Frame → Stack → Bool
+run [] f stack = done f && eqb (length stack) 0
+run (t ∷ ts) f stack =
+    let a = choose f t.kind in
+    resume (λ g s. run ts g s) (next a stack) (saved a stack)
+
+abbrev pub accepts : Tokens → Bool
+accepts ts = run ts Root []
+
+pub record Parsed : Type 0 where
+  pub input : Bytes
+  pub tokens : Tokens
+
+abbrev pub pack : Bytes → Tokens → Parsed
+pack xs ts = record { input = xs; tokens = ts }
+
+abbrev pub Valid : Bytes → Tokens → Type 0
+Valid xs ts = (lex xs ≡ Some ts) × (accepts ts ≡ true)
+
+abbrev pub finish : Bytes → Option Tokens → Option Parsed
+finish _ None = None
+finish xs (Some ts) = cond (accepts ts) (Some (pack xs ts)) None
+
+abbrev pub parse : Bytes → Option Parsed
+parse xs = finish xs (lex xs)
