@@ -95,3 +95,15 @@ http_file(
     sha256 = "69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470",
     urls = ["https://letsencrypt.org/certs/isrg-root-x2.der"],
 )
+
+# The download is PEM. Its independently reviewed DER fingerprint
+# is recorded in TRUST.md and checked by scripts/check-anchors.sh.
+http_file(
+    name = "usertrust_ecc",
+    downloaded_file_path = "usertrust-ecc.pem",
+    sha256 = "08fb40ba4144166f6ae80c7ab60be23e97e5083836d45fa85a33a5d0bfec10f8",
+    urls = [
+        "https://raw.githubusercontent.com/NetBSD/src/3cf8a36492e6dcdda09649894e1d0f8c6465579f/external/mpl/mozilla-certdata/share/certs/USERTrust_ECC_Certification_Authority.pem",
+        "https://crt.sh/?d=2841410",
+    ],
+)

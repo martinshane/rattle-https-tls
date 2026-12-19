@@ -299,10 +299,13 @@ no renegotiation, a 20-second overall budget. A response counts only
 if the server ends with an authenticated TLS `close_notify`; a bare TCP
 close is an error.
 
-**Trust anchors are deliberately minimal:** only Let's Encrypt's two
-self-signed roots, ISRG Root X1 and X2 (DER files pinned by SHA-256,
-which we checked against the downloaded files). Sites that chain to other
-roots fail with "untrusted". There is no revocation checking.
+**Trust anchors are deliberately minimal:** three self-signed roots,
+Let's Encrypt's ISRG Root X1 and X2 and Sectigo's USERTrust ECC (files
+pinned by SHA-256, which we checked against the downloaded files; see
+[TRUST.md](TRUST.md#trust-anchors)). USERTrust ECC was added so the demo
+can reach `api.github.com`; it widens trust for every host, not just
+GitHub. Sites that chain to other roots fail with "untrusted". There is
+no revocation checking.
 
 What the compiler checked:
 

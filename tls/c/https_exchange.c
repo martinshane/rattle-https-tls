@@ -15,7 +15,7 @@
 #include <time.h>
 #include <unistd.h>
 
-_Static_assert(TAs_NUM == 2, "unexpected anchor count");
+_Static_assert(TAs_NUM == 3, "unexpected anchor count");
 
 enum {
     TOTAL_MS = 20000,

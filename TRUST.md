@@ -216,28 +216,70 @@ of the TLS implementation before relying on it for sensitive data.
 
 ## Trust anchors
 
-The transport trusts only these two self-signed DER certificates.
+The transport trusts three explicitly selected self-signed roots.
 
-| Root | Source | SHA-256 |
+The following SHA-256 hashes identify the exact downloaded artifacts.
+
+| Root | Source | Download SHA-256 |
 |---|---|---|
 | ISRG Root X1 | [DER](https://letsencrypt.org/certs/isrgrootx1.der) | `96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6` |
 | ISRG Root X2 | [DER](https://letsencrypt.org/certs/isrg-root-x2.der) | `69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470` |
+| USERTrust ECC Certification Authority | [NetBSD PEM](https://github.com/NetBSD/src/blob/3cf8a36492e6dcdda09649894e1d0f8c6465579f/external/mpl/mozilla-certdata/share/certs/USERTrust_ECC_Certification_Authority.pem), [crt.sh fallback](https://crt.sh/?d=2841410) | `08fb40ba4144166f6ae80c7ab60be23e97e5083836d45fa85a33a5d0bfec10f8` |
 
-The fingerprints are independently listed in the
+The ISRG fingerprints are independently listed in the
 [ISRG 2025 WebTrust report, page 5](https://letsencrypt.org/audits/ISRG-2025-WTCA.pdf#page=5).
 
 See the issuer's [certificate directory](https://letsencrypt.org/certificates/)
 for chain information and trust periods.
 
-The Bazel target `//tls:anchors` invokes the equivalent of:
+The primary USERTrust ECC source is the Mozilla certificate-data
+copy in NetBSD at commit
+`3cf8a36492e6dcdda09649894e1d0f8c6465579f`; crt.sh is the fallback
+(Bazel tries the URLs in order and applies the same SHA-256 pin to
+either). Both were checked as byte-identical 948-byte PEM files.
+Its normalized DER certificate has SHA-256 fingerprint
+`4ff460d54b9c86dabfbcfc5712e0400d2bed3fbc4d4fbdaa86e06adcd2a9ad7a`.
+
+Its public key uses P-384 and its encoded expiration date is
+2038-01-18.
+
+[Sectigo's root migration documentation](https://www.sectigo.com/sectigo-public-root-cas-migration)
+identifies the source. The DER fingerprint and key information
+can be checked against
+[Apple's certificate inventory](https://support.apple.com/en-us/121672).
+
+USERTrust ECC was selected to support the GitHub API certificate
+chain observed during development. The chain included a Sectigo
+Public Server Authentication Root E46 certificate cross-signed
+by USERTrust ECC.
+
+This expands trust for all eligible DNS hostnames. The transport
+does not restrict this CA to GitHub.
+
+The Bazel target `//tls:anchors` invokes the equivalent of
 
 ```bash
-brssl ta -q isrgrootx1.der isrg-root-x2.der > anchors.h
+brssl ta -q \
+    isrgrootx1.der \
+    isrg-root-x2.der \
+    usertrust-ecc.pem \
+    > anchors.h
 ```
 
+The pinned BearSSL 0.6 tool accepts both DER and PEM certificate
+inputs through `tools/certs.c:116–139` and `tools/files.c:274–298`.
+
 The generated header contains BearSSL distinguished names, public
-keys and trust flags. The C wrapper checks the expected anchor count
-at compilation.
+keys and trust flags. The C wrapper checks that exactly three
+anchors were generated.
+
+The manual verification script downloads the pinned inputs,
+checks the normalized USERTrust ECC fingerprint and verifies the
+generated anchor count, CA flags and key types.
+
+```bash
+JOBS=12 bash scripts/check-anchors.sh /root/tlsdist
+```
 
 There is no system CA fallback, downloaded runtime trust store or
 environment-variable override.
@@ -250,6 +292,9 @@ CA identity, trust policy and affected endpoints. Review continued
 trust independently of the root certificate's encoded expiration
 date. The generated trust-anchor structures do not preserve the
 root certificate's full validity policy.
+
+Adding or removing an anchor changes runtime authentication policy.
+It does not change the Rattle foreign declaration or its axiom.
 
 ## TLS and X.509 configuration
 
@@ -332,15 +377,15 @@ completing TLS shutdown.
 The Rattle consumer calls `response::parse_closed` only on the
 successful branch of `tls::fetch`.
 
-The existing HTTP parser still rejects ordinary chunked responses
-until the separate chunk decoder is implemented.
+The HTTP parser accepts the restricted chunked profile as well as
+fixed-length and authenticated-close-delimited responses.
 
 ## Additional trusted components
 
 The complete executable depends on:
 
 - The pinned BearSSL source and configuration.
-- The two trust anchors and continued trust in their issuing CAs.
+- The three trust anchors and continued trust in their issuing CAs.
 - The anchor conversion program and the integrity of its build.
 - The C wrapper and its ABI correspondence with `tls/src/ffi.rt`.
 - The C and Rust compilers, Bazel rules, linker and loader.
@@ -434,6 +479,24 @@ After chunked decoding was added, the rebuilt consumer (SHA-256
 `0596a6ec0938556607621640eac85f25c611f2a10a5ee57f0977600fc84e140b`)
 gave the same five PASS lines at 2026-12-19 18:38 UTC, and its axiom
 inventory was unchanged.
+
+After the third anchor (USERTrust ECC) was added, `scripts/check-anchors.sh`
+verified the downloads and the generated header (`TAs_NUM` 3, three CA
+entries: one RSA, two P-384 EC; `anchors.h` SHA-256
+`f3e56830b9017e90bee2639e8acaf7eb3f3681abf85e89ea6db1bdec98e886d4`).
+The rebuilt consumer (SHA-256
+`37a1c11d7f69edba10c8481c93e21b0032d1579612fcfe0e6a5871358835054b`)
+gave the same five PASS lines at 2026-12-19 19:48 UTC, the loopback
+test passed 6/6 and all three axiom inventories were unchanged. The
+same consumer then fetched
+`https://api.github.com/repos/mikamika06/awesome-rattle/pulls/8` and
+`https://api.github.com/repos/anthropics/rattle/pulls/14` with exit 68:
+the TLS exchange, certificate chain and response framing were accepted,
+and the HTTP status was not 200. The probe sends no `User-Agent`, which
+the GitHub API requires; a separate `curl` with the intended headers got
+200 with `Content-Length` framing for both URLs. The chain observed with
+`openssl s_client` was `*.github.com` ← Sectigo DV E36 ← Sectigo Root
+E46 ← USERTrust ECC.
 
 A deliberate change to the trusted C code shows the boundary: passing
 `NULL` instead of the host name to `br_ssl_client_reset` (which in

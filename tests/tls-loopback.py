@@ -62,10 +62,11 @@ def build(tmp, archive):
 
     (d / "tls").mkdir()
 
-    # The wrapper expects two entries. Both name this disposable CA.
+    # The wrapper expects three entries. All name this disposable CA.
     # No generated test anchor enters the repository or Bazel graph.
     with (d / "tls/anchors.h").open("wb") as out:
-        run("build/brssl", "ta", "-q", "ca.pem", "ca.pem", stdout=out)
+        run("build/brssl", "ta", "-q",
+            "ca.pem", "ca.pem", "ca.pem", stdout=out)
 
     run("cc", "-std=gnu11", "-O2", "-shared", "-fPIC", "-Wl,-z,defs",
         "-Iinc", "-I.", ROOT / "tls/c/https_exchange.c", "build/libbearssl.a",

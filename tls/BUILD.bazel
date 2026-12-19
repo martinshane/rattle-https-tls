@@ -10,13 +10,15 @@ genrule(
     srcs = [
         "@isrg_x1//file:file",
         "@isrg_x2//file:file",
+        "@usertrust_ecc//file:file",
     ],
     outs = ["anchors.h"],
     cmd = """
         set -eu
         LC_ALL=C $(execpath @bearssl//:brssl) ta -q \
             $(location @isrg_x1//file:file) \
-            $(location @isrg_x2//file:file) > "$@"
+            $(location @isrg_x2//file:file) \
+            $(location @usertrust_ecc//file:file) > "$@"
     """,
     tools = ["@bearssl//:brssl"],
 )
