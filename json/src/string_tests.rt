@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! JSON session-2 string fixtures.
+//!
+//! The independent oracle reads the literal catalog between markers.
+//! Projected single-element array fixtures retain their original
+//! upstream bytes in the fixture manifests.
+//!
+//! JSONTestSuite Copyright (c) 2016 Nicolas Seriot.
+//! See tests/fixtures/JSONTestSuite.LICENSE.
+
+use crate::parse_string;
+
+fn string(raw: &[u8], expected: &[u8]) {
+    let decoded = parse_string(raw).unwrap();
+    assert!(decoded.as_bytes() == expected);
+}
+
+fn bad(raw: &[u8]) {
+    assert!(parse_string(raw).is_none());
+}
+
+/// Valid Unicode escapes deliberately excluded from session 2.
+///
+/// The independent oracle checks their eventual expected UTF-8 bytes.
+/// Session 3 will replace these calls with successful string tests.
+fn deferred(raw: &[u8], _future: &[u8]) {
+    assert!(parse_string(raw).is_none());
+}
+
+#[test]
+fn literal_catalog() {
+    // BEGIN JSON STRING CATALOG
+
+    // New pinned files, projected only when bracketed.
+    string(b"\"asd\"", b"asd");
+    string(b"\"\"", b"");
+    string(b"\" \"", b" ");
+    string(b"\"\x5c\x22\x5c\x5c\x5c/\\b\\f\\n\\r\\t\"", b"\x22\x5c/\x08\x0c\n\r\t");
+    string(b"\"\\\\n\"", b"\\n");
+    string(b"\"\xf4\x8f\xbf\xbf\"", b"\xf4\x8f\xbf\xbf");
+    string(b"\"\x7f\"", b"\x7f");
+    string(b"\"\xe2\x82\xac\xf0\x9d\x84\x9e\"", b"\xe2\x82\xac\xf0\x9d\x84\x9e");
+    bad(b"\"");
+    bad(b"\"\"x");
+    bad(b"\"\\x00\"");
+    bad(b"\x22\x5c\x22");
+    bad(b"\"\\a\"");
+    bad(b"\"a\x00a\"");
+    bad(b"\"new\nline\"");
+    bad(b"\"\xed\xa0\x80\"");
+
+    // Old upstream projections and the BOM object outside this API.
+    bad(b"\"\\ud800\"");
+    bad(b"\"\\uDFAA\"");
+    deferred(b"\"\\uD801\\udc37\"", b"\xf0\x90\x90\xb7");
+    bad(b"\xef\xbb\xbf{}");
+
+    // Boundaries and all eight short escapes independently.
+    string(b" \t\"rattle\"\r\n", b"rattle");
+    string(b"\"\\\"\"", b"\"");
+    string(b"\"\\\\\"", b"\\");
+    string(b"\"\\/\"", b"/");
+    string(b"\"\\b\"", b"\x08");
+    string(b"\"\\f\"", b"\x0c");
+    string(b"\"\\n\"", b"\n");
+    string(b"\"\\r\"", b"\r");
+    string(b"\"\\t\"", b"\t");
+    string(b"\"a\\\"b\"", b"a\"b");
+    string(b"\"abc\\\\\"", b"abc\\");
+    string(b"\"\\\\u0041\"", b"\\u0041");
+    string(b"\"a:/,{}[] b\"", b"a:/,{}[] b");
+    string(b"\"\xc2\x80\\n\xe2\x82\xac\"", b"\xc2\x80\n\xe2\x82\xac");
+    string(b"\"\xef\xbb\xbf\"", b"\xef\xbb\xbf");
+    string(b"\"\xf0\x90\x80\x80\"", b"\xf0\x90\x80\x80");
+    string(b"\"\xed\x9f\xbf\xee\x80\x80\"", b"\xed\x9f\xbf\xee\x80\x80");
+
+    // Session 3 will turn these valid escapes into successes.
+    deferred(b"\"\\u0041\"", b"A");
+    deferred(b"\"\\u0000\"", b"\x00");
+    deferred(b"\"\\uD83D\\uDE00\"", b"\xf0\x9f\x98\x80");
+
+    bad(b"");
+    bad(b"\t\r\n ");
+    bad(b"null");
+    bad(b"42");
+    bad(b"'abc'");
+    bad(b"x\"a\"");
+    bad(b"\"abc");
+    bad(b"\"abc\\");
+    bad(b"\"a\" \"b\"");
+    bad(b"\"a\"x");
+    bad(b"\"a\",");
+    bad(b"\"a\"]");
+    bad(b"\"a\"}");
+    bad(b"\"\"\"");
+    bad(b"\"\\0\"");
+    bad(b"\"\\v\"");
+    bad(b"\"\\'\"");
+    bad(b"\"\\N\"");
+    bad(b"\"\\\n\"");
+    bad(b"\"\x1f\"");
+    bad(b"\"\t\"");
+    bad(b"\"\r\"");
+    bad(b"\x0b\"x\"");
+    bad(b"\"x\"\x0c");
+    bad(b"\xef\xbb\xbf\"x\"");
+    bad(b"\"\x80\"");
+    bad(b"\"\xc0\x80\"");
+    bad(b"\"\xe0\x80\x80\"");
+    bad(b"\"\xf4\x90\x80\x80\"");
+    bad(b"\"\xf0\x9f\x98\"");
+    bad(b"\"\xc2\\n\x80\"");
+    bad(b"\"\\u12\"");
+    bad(b"\"\\u12xz\"");
+    bad(b"\"\\uD800\\u0041\"");
+    bad(b"\"\\uDC00\\uD800\"");
+
+    // END JSON STRING CATALOG
+}
+
+fn spelling_boundary(n: usize, accepted: bool) {
+    let mut raw = Vec::new();
+    let mut expected = Vec::new();
+
+    raw.push(b'"');
+    raw.extend_with_copies(b'a', n);
+    raw.push(b'"');
+
+    if accepted {
+        expected.extend_with_copies(b'a', n);
+        string(raw.as_slice(), expected.as_slice());
+    } else {
+        bad(raw.as_slice());
+    }
+}
+
+#[test]
+fn spelling_boundaries() {
+    spelling_boundary(262143, true);
+    spelling_boundary(262144, true);
+    spelling_boundary(262145, false);
+}
+
+fn escaped_boundary(n: usize, accepted: bool) {
+    let mut raw = Vec::new();
+
+    raw.push(b'"');
+    raw.extend_repeating(b"\\n", n);
+    raw.push(b'"');
+
+    if accepted {
+        let mut expected = Vec::new();
+        expected.extend_with_copies(b'\n', n);
+
+        string(raw.as_slice(), expected.as_slice());
+    } else {
+        bad(raw.as_slice());
+    }
+}
+
+#[test]
+fn escaped_spelling_boundaries() {
+    escaped_boundary(131071, true);
+    escaped_boundary(131072, true);
+    escaped_boundary(131073, false);
+}
+
+#[test]
+fn complete_input_boundaries() {
+    let mut raw = Vec::new();
+
+    raw.extend_with_copies(b' ', 1048573);
+    raw.extend_from_bytes(b"\"\"");
+
+    assert!(raw.len() == 1048575);
+    string(raw.as_slice(), b"");
+
+    raw.push(b'\t');
+
+    assert!(raw.len() == 1048576);
+    string(raw.as_slice(), b"");
+
+    raw.push(b'\n');
+
+    assert!(raw.len() == 1048577);
+    bad(raw.as_slice());
+}
+
+#[test]
+fn escaped_quote_parity() {
+    let mut even = Vec::new();
+    let mut expected = Vec::new();
+
+    even.push(b'"');
+    even.extend_with_copies(b'\\', 20000);
+    even.push(b'"');
+
+    expected.extend_with_copies(b'\\', 10000);
+
+    string(even.as_slice(), expected.as_slice());
+
+    let mut odd = Vec::new();
+
+    odd.push(b'"');
+    odd.extend_with_copies(b'\\', 20001);
+    odd.push(b'"');
+
+    bad(odd.as_slice());
+
+    odd.push(b'"');
+    expected.push(b'"');
+
+    string(odd.as_slice(), expected.as_slice());
+}
+
+#[test]
+fn malformed_long_input() {
+    let mut raw = Vec::new();
+
+    raw.push(b'"');
+    raw.extend_with_copies(b'a', 1048575);
+
+    assert!(raw.len() == 1048576);
+    bad(raw.as_slice());
+}

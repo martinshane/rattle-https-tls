@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Bounded JSON string recognition and decoding.
+//!
+//! The source spelling excludes both quotation marks.
+//! Its length includes the bytes of every escape.
+//!
+//! The closing-quote scan and the decoder use separate state.
+//! A candidate boundary alone does not establish valid content.
+//!
+//! Session 2 deliberately rejects Unicode escapes. Session 3
+//! will add four-hex-digit escapes and UTF-16 surrogate pairs.
+
+use crate::scan;
+
+ghost { use Rattle.json.specs.Strings as model };
+ghost { from Rattle.core.specs.Text.Str use is_utf8 };
+
+/// Return the suffix beginning at the first unescaped quote.
+/// An empty suffix means that no closing quote was found.
+#[total]
+fn closing(input: &[u8]) -> &[u8]
+    ensures { result.now ≡ model.closing false input.now }
+{
+    let mut rest = input;
+    let mut pending = false;
+
+    'seek: loop {
+        let Some((b, later)) = rest.split_first() else {
+            return rest;
+        };
+
+        if !pending && *b == b'"' {
+            return rest;
+        }
+
+        pending = !pending && *b == b'\\';
+        rest = later;
+    }
+}
+
+/// Width of the candidate content following an opening quote.
+#[total]
+fn width(input: &[u8]) -> usize
+    ensures exact { result ≡ model.width input.now }
+    ensures fits { result ≤ length input.now }
+{
+    let n = closing(input).len();
+
+    if n > input.len() {
+        return 0;
+    }
+
+    input.len() - n
+}
+
+/// Validate the original byte spelling with upstream's UTF-8
+/// implementation. Escape syntax is checked separately.
+#[total]
+fn utf8(raw: &[u8]) -> bool
+    ensures { result ≡ is_utf8 raw.now }
+{
+    core::str::from_utf8(raw).is_ok()
+}
+
+/// Ordinary content excludes unescaped ASCII controls, quotes
+/// and reverse solidus. The complete source is checked as UTF-8.
+#[total]
+fn plain(b: u8) -> bool
+    ensures { result ≡ model.plain b }
+{
+    b >= 32 && b != b'"' && b != b'\\'
+}
+
+/// The five short escapes producing control bytes.
+#[total]
+fn control(b: u8) -> Option<u8>
+    ensures { result ≡ model.control b }
+{
+    if b == b'b' {
+        return Some(8);
+    }
+
+    if b == b'f' {
+        return Some(12);
+    }
+
+    if b == b'n' {
+        return Some(10);
+    }
+
+    if b == b'r' {
+        return Some(13);
+    }
+
+    if b == b't' {
+        return Some(9);
+    }
+
+    None
+}
+
+/// The complete session-2 escape table.
+///
+/// In particular, an escaped 'u' currently fails.
+#[total]
+fn short(b: u8) -> Option<u8>
+    ensures { result ≡ model.short b }
+{
+    if b == b'"' {
+        return Some(34);
+    }
+
+    if b == b'\\' {
+        return Some(92);
+    }
+
+    if b == b'/' {
+        return Some(47);
+    }
+
+    control(b)
+}
+
+/// Decode exactly the supplied content, excluding quotation marks.
+///
+/// A pending reverse solidus at end of input is invalid.
+/// The caller checks the spelling bound before allocation.
+#[total]
+fn unescape(raw: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ model.run raw.now false [] }
+{
+    let mut out = Vec::with_capacity(raw.len());
+    let mut pending = false;
+
+    for &b in raw {
+        if pending {
+            let decoded = short(b)?;
+            out.push(decoded);
+            pending = false;
+        } else if b == b'\\' {
+            pending = true;
+        } else {
+            if !plain(b) {
+                return None;
+            }
+
+            out.push(b);
+        }
+    }
+
+    if pending {
+        return None;
+    }
+
+    Some(out)
+}
+
+/// Checked conversion preserves the exact decoded bytes.
+#[total]
+fn checked(raw: Vec<u8>) -> Option<String>
+    ensures { result ≡ model.checked raw }
+{
+    String::from_utf8(raw).ok()
+}
+
+/// Enforce the raw spelling bound before allocating the decoder output.
+#[total]
+fn content(raw: &[u8]) -> Option<String>
+    ensures { result ≡ model.content raw.now }
+{
+    if raw.len() > 262144 {
+        return None;
+    }
+
+    if !utf8(raw) {
+        return None;
+    }
+
+    checked(unescape(raw)?)
+}
+
+/// Require one closing quotation mark followed only by JSON whitespace.
+#[total]
+fn finish(raw: &[u8], ending: &[u8]) -> Option<String>
+    ensures { result ≡ model.finish raw.now ending.now }
+{
+    let (quote, after) = ending.split_first()?;
+
+    if *quote != b'"' || !scan::empty(scan::left(after)) {
+        return None;
+    }
+
+    content(raw)
+}
+
+/// Parse a string beginning immediately at its opening quotation mark.
+#[total]
+fn quoted(text: &[u8]) -> Option<String>
+    ensures { result ≡ model.quoted text.now }
+{
+    let (quote, rest) = text.split_first()?;
+
+    if *quote != b'"' {
+        return None;
+    }
+
+    let n = width(rest);
+    let (raw, ending) = rest.split_at(n);
+
+    finish(raw, ending)
+}
+
+/// Parse exactly one JSON string, with optional surrounding whitespace.
+///
+/// Session 2 accepts raw UTF-8 and the eight short escapes.
+/// Unicode escapes, including valid surrogate pairs, are temporarily
+/// unsupported and return None.
+#[total]
+pub fn parse_string(input: &[u8]) -> Option<String>
+    ensures { result ≡ model.parse_string input.now }
+{
+    if input.len() > 1048576 {
+        return None;
+    }
+
+    quoted(scan::left(input))
+}

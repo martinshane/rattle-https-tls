@@ -1,0 +1,145 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Executable specification of bounded JSON strings.
+--
+-- This stage implements raw UTF-8 and the eight short escapes.
+-- A Unicode escape has no successful branch in short.
+
+from Rattle.json.specs use
+    Bytes, max_input, empty, left
+
+from Rattle.core.specs.Text.Str use is_utf8
+
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, [],
+    cond, drop, eqb, false, leb, length, ltb,
+    not, take, true, ℕ,
+    ◌&&◌, ◌-◌, ◌++◌, ◌∷◌
+
+abbrev pub max_spelling : ℕ
+max_spelling = 262144
+
+-- ---- Locate the closing quotation mark
+
+-- pending means the preceding reverse solidus escaped this byte.
+-- After an escaped reverse solidus the next byte is ordinary again.
+
+abbrev pub closing :
+    Bool → Bytes → Bytes
+closing _ [] = []
+closing pending (b ∷ rest) =
+    cond (not pending && eqb b 34)
+      (b ∷ rest)
+      (closing (not pending && eqb b 92) rest)
+
+abbrev pub width : Bytes → ℕ
+width xs =
+    let n = length (closing false xs) in
+    cond (ltb (length xs) n) 0 (length xs - n)
+
+-- ---- Ordinary bytes
+
+abbrev pub plain : ℕ → Bool
+plain b =
+    leb 32 b
+    && not (eqb b 34)
+    && not (eqb b 92)
+
+-- ---- Short escape table
+
+abbrev pub mapping :
+    ℕ → ℕ → ℕ → Option ℕ → Option ℕ
+mapping b key value later =
+    cond (eqb b key) (Some value) later
+
+abbrev pub control : ℕ → Option ℕ
+control b =
+    mapping b 98 8
+      (mapping b 102 12
+        (mapping b 110 10
+          (mapping b 114 13
+            (mapping b 116 9 None))))
+
+abbrev pub short : ℕ → Option ℕ
+short b =
+    mapping b 34 34
+      (mapping b 92 92
+        (mapping b 47 47 (control b)))
+
+-- ---- Decoding
+
+-- The continuation processes the bytes after the current source byte.
+-- Its first argument is the new pending-escape state.
+-- Its second argument is the exact output accumulated so far.
+
+abbrev pub Continue : Type 0
+Continue = Bool → Bytes → Option Bytes
+
+abbrev pub escaped :
+    Continue → Bytes → Option ℕ → Option Bytes
+escaped _ _ None = None
+escaped later out (Some value) =
+    later false (out ++ [ value ])
+
+abbrev pub step :
+    Continue → ℕ → Bool → Bytes → Option Bytes
+step later b pending out =
+    cond pending
+      (escaped later out (short b))
+      (cond (eqb b 92)
+        (later true out)
+        (cond (plain b)
+          (later false (out ++ [ b ]))
+          None))
+
+abbrev pub run :
+    Bytes → Bool → Bytes → Option Bytes
+run [] pending out =
+    cond pending None (Some out)
+run (b ∷ rest) pending out =
+    step
+      (λ next acc. run rest next acc)
+      b pending out
+
+-- ---- Checked string conversion
+
+abbrev pub checked : Bytes → Option Bytes
+checked raw =
+    cond (is_utf8 raw) (Some raw) None
+
+abbrev pub converted :
+    Option Bytes → Option Bytes
+converted None = None
+converted (Some raw) = checked raw
+
+abbrev pub content : Bytes → Option Bytes
+content raw =
+    cond (leb (length raw) max_spelling && is_utf8 raw)
+      (converted (run raw false []))
+      None
+
+-- ---- Quotation marks and complete input
+
+abbrev pub finish :
+    Bytes → Bytes → Option Bytes
+finish _ [] = None
+finish raw (b ∷ after) =
+    cond (eqb b 34 && empty (left after))
+      (content raw)
+      None
+
+abbrev pub quoted :
+    Bytes → Option Bytes
+quoted [] = None
+quoted (b ∷ rest) =
+    let n = width rest in
+    cond (eqb b 34)
+      (finish (take n rest) (drop n rest))
+      None
+
+abbrev pub parse_string :
+    Bytes → Option Bytes
+parse_string input =
+    cond (leb (length input) max_input)
+      (quoted (left input))
+      None

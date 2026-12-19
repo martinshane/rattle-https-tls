@@ -1,0 +1,568 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Independent grammar and decoding relation for JSON strings.
+--
+-- The grammar specifies each allowed escape mapping independently
+-- of the executable escape table.
+--
+-- Every ordinary byte contributes itself. Every short escape
+-- contributes exactly the byte specified by its Escape constructor.
+--
+-- The source spelling and decoded output independently satisfy
+-- the upstream Unicode scalar encoding relation.
+
+from Rattle.json.specs use
+    Bytes, white, left, empty
+
+from Rattle.json.specs.AtomGrammar use
+    All, Space
+
+from Rattle.json.specs.Strings use
+    width, plain, mapping, control, short,
+    Continue, escaped, step, run,
+    checked, converted, content,
+    finish, quoted, parse_string
+
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.core.specs.Lemmas.Text.Str use test_out
+
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, [],
+    cond, drop, eqb, false, leb, length,
+    not, refl, take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌++◌, ◌∷◌,
+    ◌≡◌, ◌≢◌, ◌≤◌
+
+from native.Bool use
+    eqb-eq-true_iff, leb-eq-true_iff
+
+from native.List use take-append-drop
+
+from std.Bool use and-eq-true_iff, true≢false
+from std.List use append-nil, append_assoc
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none-ne-some, some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Independent grammar
+
+abbrev pub Ordinary : ℕ → Type 0
+Ordinary b =
+    (32 ≤ b)
+    × (b ≢ 34)
+    × (b ≢ 92)
+
+-- Each constructor specifies the source byte following a reverse
+-- solidus and the one output byte that it represents.
+
+pub data Escape : ℕ → ℕ → Type 0 where
+  quotation : Escape 34 34
+  reverse_solidus : Escape 92 92
+  solidus : Escape 47 47
+  backspace : Escape 98 8
+  form_feed : Escape 102 12
+  line_feed : Escape 110 10
+  carriage_return : Escape 114 13
+  horizontal_tab : Escape 116 9
+
+-- The indices are the exact complete source spelling and decoded
+-- output, excluding the surrounding quotation marks.
+
+pub data Decodes : Bytes → Bytes → Type 0 where
+  done : Decodes [] []
+
+  ordinary_byte :
+      (b : ℕ) (raw decoded : Bytes)
+      → Ordinary b
+      → Decodes raw decoded
+      → Decodes (b ∷ raw) (b ∷ decoded)
+
+  short_escape :
+      (code value : ℕ) (raw decoded : Bytes)
+      → Escape code value
+      → Decodes raw decoded
+      → Decodes (92 ∷ code ∷ raw) (value ∷ decoded)
+
+abbrev pub Content :
+    Bytes → Bytes → Type 0
+Content raw decoded =
+    IsUtf8 raw
+    × Decodes raw decoded
+    × IsUtf8 decoded
+    × (length decoded ≤ length raw)
+    × (length raw ≤ 262144)
+
+abbrev pub Accepts :
+    Bytes → Bytes → Type 0
+Accepts input decoded =
+    (before : Bytes)
+    × (raw : Bytes)
+    × (after : Bytes)
+    × All Space before
+    × Content raw decoded
+    × All Space after
+    × (input ≡ before ++ (34 ∷ (raw ++ (34 ∷ after))))
+    × (length input ≤ 1048576)
+
+-- ---- Successful guards
+
+gate :
+    {A : Type 0}
+    → (test : Bool) (candidate : Option A) (answer : A)
+    → cond test candidate None ≡ Some answer
+    → (test ≡ true) × (candidate ≡ Some answer)
+gate true _ _ e = (refl, e)
+gate false _ answer e =
+    absurd (none-ne-some answer e)
+
+empty_sound :
+    (xs : Bytes)
+    → empty xs ≡ true
+    → xs ≡ []
+empty_sound [] _ = refl
+empty_sound (_ ∷ _) e =
+    absurd (true≢false (sym e))
+
+-- ---- Whitespace
+
+-- AtomGrammar's byte classes are public. Its scanning proofs
+-- remain private and unchanged.
+
+either_true :
+    {A B : Type 0}
+    → (x y : Bool)
+    → (x ≡ true → A)
+    → (y ≡ true → B)
+    → (x || y) ≡ true
+    → A ⊎ B
+either_true true _ first _ _ =
+    inl (first refl)
+either_true false _ _ second ok =
+    inr (second ok)
+
+space_sound :
+    (b : ℕ)
+    → white b ≡ true
+    → Space b
+space_sound b ok =
+    either_true
+      (eqb b 32 || eqb b 9)
+      (eqb b 10 || eqb b 13)
+      (either_true
+        (eqb b 32) (eqb b 9)
+        (eqb-eq-true_iff b 32).0
+        (eqb-eq-true_iff b 9).0)
+      (either_true
+        (eqb b 10) (eqb b 13)
+        (eqb-eq-true_iff b 10).0
+        (eqb-eq-true_iff b 13).0)
+      ok
+
+abbrev Padding :
+    Bytes → Bytes → Type 0
+Padding input rest =
+    (front : Bytes)
+    × All Space front
+    × (input ≡ front ++ rest)
+
+padding_step :
+    (b : ℕ) (bs later : Bytes)
+    → Padding bs later
+    → (hit : Bool)
+    → white b ≡ hit
+    → Padding (b ∷ bs)
+        (cond hit later (b ∷ bs))
+padding_step b bs later ih true e =
+    (b ∷ ih.0,
+     (space_sound b e, ih.1),
+     ap (λ xs. b ∷ xs) ih.2)
+padding_step _ _ _ _ false _ =
+    ([], tt, refl)
+
+padding :
+    (xs : Bytes)
+    → Padding xs (left xs)
+padding [] = ([], tt, refl)
+padding (b ∷ bs) =
+    padding_step b bs (left bs)
+      (padding bs) (white b) refl
+
+only_spaces :
+    (xs : Bytes)
+    → empty (left xs) ≡ true
+    → All Space xs
+only_spaces xs ok =
+    let part = padding xs in
+    let ended = empty_sound (left xs) ok in
+    let exact : xs ≡ part.0 =
+        part.2
+          ∙ ap (λ rest. part.0 ++ rest) ended
+          ∙ append-nil part.0 in
+    subst (All Space) (sym exact) part.1
+
+-- ---- Ordinary bytes
+
+ordinary_sound :
+    (b : ℕ)
+    → plain b ≡ true
+    → Ordinary b
+ordinary_sound b ok =
+    (grind only ok,
+     (λ e. absurd (grind only (ok, e))),
+     (λ e. absurd (grind only (ok, e))))
+
+-- ---- Independent escape table
+
+abbrev Allows :
+    ℕ → Option ℕ → Type 0
+Allows _ None = Unit {0}
+Allows b (Some value) = Escape b value
+
+mapping_step :
+    (b key value : ℕ)
+    (later : Option ℕ)
+    → Escape key value
+    → Allows b later
+    → (hit : Bool)
+    → eqb b key ≡ hit
+    → Allows b (cond hit (Some value) later)
+mapping_step b key value _ rule _ true e =
+    subst (λ x. Escape x value)
+      (sym ((eqb-eq-true_iff b key).0 e))
+      rule
+mapping_step _ _ _ _ _ next false _ =
+    next
+
+mapping_sound :
+    (b key value : ℕ)
+    (later : Option ℕ)
+    → Escape key value
+    → Allows b later
+    → Allows b (mapping b key value later)
+mapping_sound b key value later rule next =
+    mapping_step b key value later rule next
+      (eqb b key) refl
+
+-- The executable output byte for 'n' must agree with line_feed.
+-- The coordinated string mutation exercises this declaration.
+
+pub control_sound :
+    (b : ℕ)
+    → Allows b (control b)
+control_sound b =
+    let t = mapping b 116 9 None in
+    let t_ok =
+        mapping_sound b 116 9 None horizontal_tab tt in
+    let r = mapping b 114 13 t in
+    let r_ok =
+        mapping_sound b 114 13 t carriage_return t_ok in
+    let n = mapping b 110 10 r in
+    let n_ok =
+        mapping_sound b 110 10 r line_feed r_ok in
+    let f = mapping b 102 12 n in
+    let f_ok =
+        mapping_sound b 102 12 n form_feed n_ok in
+    mapping_sound b 98 8 f backspace f_ok
+
+pub short_sound :
+    (b : ℕ)
+    → Allows b (short b)
+short_sound b =
+    let c = control b in
+    let slash = mapping b 47 47 c in
+    let slash_ok =
+        mapping_sound b 47 47 c solidus (control_sound b) in
+    let back = mapping b 92 92 slash in
+    let back_ok =
+        mapping_sound b 92 92 slash reverse_solidus slash_ok in
+    mapping_sound b 34 34 back quotation back_ok
+
+-- ---- Decoder accumulation
+
+-- A pending reverse solidus is part of the source still to account for.
+
+abbrev Source :
+    Bool → Bytes → Bytes
+Source false rest = rest
+Source true rest = 92 ∷ rest
+
+abbrev Collected :
+    Bytes → Bool → Bytes → Bytes → Type 0
+Collected rest pending out answer =
+    (piece : Bytes)
+    × Decodes (Source pending rest) piece
+    × (answer ≡ out ++ piece)
+    × (length piece ≤ length (Source pending rest))
+
+abbrev Sound :
+    Bytes → Continue → Type 0
+Sound rest later =
+    (pending : Bool) (out answer : Bytes)
+    → later pending out ≡ Some answer
+    → Collected rest pending out answer
+
+-- A successful escaped byte consumes the saved reverse solidus
+-- and the current code. It contributes exactly one output byte.
+
+escaped_sound :
+    (rest : Bytes)
+    (later : Continue)
+    → Sound rest later
+    → (b : ℕ) (out answer : Bytes)
+    → (candidate : Option ℕ)
+    → Allows b candidate
+    → escaped later out candidate ≡ Some answer
+    → Collected (b ∷ rest) true out answer
+escaped_sound _ _ _ _ _ answer None _ e =
+    absurd (none-ne-some answer e)
+escaped_sound rest later ih b out answer (Some value) rule e =
+    let tail = ih false (out ++ [ value ]) answer e in
+    let size : length (value ∷ tail.0) ≤ length (92 ∷ b ∷ rest) =
+        omega only tail.3 in
+    (value ∷ tail.0,
+     short_escape b value rest tail.0 rule tail.1,
+     tail.2 ∙ append_assoc out [ value ] tail.0,
+     size)
+
+-- Ordinary input consumes and emits one byte. A reverse solidus
+-- begins a pending escape without contributing any output yet.
+
+ordinary_step :
+    (rest : Bytes)
+    (later : Continue)
+    → Sound rest later
+    → (b : ℕ) (out answer : Bytes)
+    → (slash : Bool)
+    → eqb b 92 ≡ slash
+    → cond slash
+        (later true out)
+        (cond (plain b)
+          (later false (out ++ [ b ]))
+          None) ≡ Some answer
+    → Collected (b ∷ rest) false out answer
+ordinary_step rest later ih b out answer true e ok =
+    let hit = (eqb-eq-true_iff b 92).0 e in
+    let tail = ih true out answer ok in
+    let exact : (b ∷ rest) ≡ (92 ∷ rest) =
+        ap (λ x. x ∷ rest) hit in
+    (tail.0,
+     subst (λ xs. Decodes xs tail.0) (sym exact) tail.1,
+     tail.2,
+     subst (λ xs. length tail.0 ≤ length xs)
+       (sym exact) tail.3)
+ordinary_step rest later ih b out answer false _ ok =
+    let hit =
+        gate (plain b)
+          (later false (out ++ [ b ]))
+          answer ok in
+    let tail =
+        ih false (out ++ [ b ]) answer hit.1 in
+    let size : length (b ∷ tail.0) ≤ length (b ∷ rest) =
+        omega only tail.3 in
+    (b ∷ tail.0,
+     ordinary_byte b rest tail.0
+       (ordinary_sound b hit.0) tail.1,
+     tail.2 ∙ append_assoc out [ b ] tail.0,
+     size)
+
+step_sound :
+    (rest : Bytes)
+    (later : Continue)
+    → Sound rest later
+    → (b : ℕ) (pending : Bool)
+    → (out answer : Bytes)
+    → step later b pending out ≡ Some answer
+    → Collected (b ∷ rest) pending out answer
+step_sound rest later ih b true out answer e =
+    escaped_sound rest later ih b out answer
+      (short b) (short_sound b) e
+step_sound rest later ih b false out answer e =
+    ordinary_step rest later ih b out answer
+      (eqb b 92) refl e
+
+run_sound :
+    (rest : Bytes)
+    (pending : Bool)
+    (out answer : Bytes)
+    → run rest pending out ≡ Some answer
+    → Collected rest pending out answer
+run_sound [] true _ answer e =
+    absurd (none-ne-some answer e)
+run_sound [] false out answer e =
+    let same = some-injective out answer e in
+    let nil : Bytes = [] in
+    let bound : length nil ≤ length nil = omega in
+    ([],
+     done,
+     sym same ∙ sym (append-nil out),
+     bound)
+run_sound (b ∷ rest) pending out answer e =
+    step_sound rest
+      (λ next acc. run rest next acc)
+      (λ next acc value ok.
+          run_sound rest next acc value ok)
+      b pending out answer e
+
+-- Exact decoded correspondence and the non-expansion bound.
+
+pub unescape_sound :
+    (raw answer : Bytes)
+    → run raw false [] ≡ Some answer
+    → Decodes raw answer
+      × (length answer ≤ length raw)
+unescape_sound raw answer e =
+    let witness = run_sound raw false [] answer e in
+    (subst (Decodes raw) (sym witness.2) witness.1,
+     subst (λ xs. length xs ≤ length raw)
+       (sym witness.2) witness.3)
+
+-- ---- Checked string construction
+
+abbrev Converted :
+    Bytes → Bytes → Type 0
+Converted raw answer =
+    Decodes raw answer
+    × IsUtf8 answer
+    × (length answer ≤ length raw)
+
+converted_sound :
+    (raw answer : Bytes)
+    (candidate : Option Bytes)
+    → run raw false [] ≡ candidate
+    → converted candidate ≡ Some answer
+    → Converted raw answer
+converted_sound _ answer None _ e =
+    absurd (none-ne-some answer e)
+converted_sound raw answer (Some decoded) parsed e =
+    let hit =
+        gate (is_utf8 decoded) (Some decoded) answer e in
+    let exact = some-injective decoded answer hit.1 in
+    let spelling = unescape_sound raw decoded parsed in
+    let good : Converted raw decoded =
+        (spelling.0,
+         test_out decoded hit.0,
+         spelling.1) in
+    subst (Converted raw) exact good
+
+pub content_sound :
+    (raw answer : Bytes)
+    → content raw ≡ Some answer
+    → Content raw answer
+content_sound raw answer e =
+    let bound = leb (length raw) 262144 in
+    let valid = is_utf8 raw in
+    let hit =
+        gate (bound && valid)
+          (converted (run raw false [])) answer e in
+    let guards =
+        (and-eq-true_iff bound valid).0 hit.0 in
+    let decoded =
+        converted_sound raw answer
+          (run raw false []) refl hit.1 in
+    (test_out raw guards.1,
+     decoded.0,
+     decoded.1,
+     decoded.2,
+     (leb-eq-true_iff (length raw) 262144).0 guards.0)
+
+-- ---- Exact quotation-mark boundaries
+
+abbrev Ending :
+    Bytes → Bytes → Bytes → Type 0
+Ending raw ending answer =
+    (after : Bytes)
+    × Content raw answer
+    × All Space after
+    × (ending ≡ 34 ∷ after)
+
+finish_sound :
+    (raw ending answer : Bytes)
+    → finish raw ending ≡ Some answer
+    → Ending raw ending answer
+finish_sound _ [] answer e =
+    absurd (none-ne-some answer e)
+finish_sound raw (b ∷ after) answer e =
+    let quote = eqb b 34 in
+    let spaces = empty (left after) in
+    let hit =
+        gate (quote && spaces)
+          (content raw) answer e in
+    let checks =
+        (and-eq-true_iff quote spaces).0 hit.0 in
+    (after,
+     content_sound raw answer hit.1,
+     only_spaces after checks.1,
+     ap (λ x. x ∷ after)
+       ((eqb-eq-true_iff b 34).0 checks.0))
+
+abbrev Quoted :
+    Bytes → Bytes → Type 0
+Quoted text answer =
+    (raw : Bytes)
+    × (after : Bytes)
+    × Content raw answer
+    × All Space after
+    × (text ≡ 34 ∷ (raw ++ (34 ∷ after)))
+
+quoted_sound :
+    (text answer : Bytes)
+    → quoted text ≡ Some answer
+    → Quoted text answer
+quoted_sound [] answer e =
+    absurd (none-ne-some answer e)
+quoted_sound (b ∷ rest) answer e =
+    let n = width rest in
+    let raw = take n rest in
+    let ending = drop n rest in
+    let hit =
+        gate (eqb b 34)
+          (finish raw ending) answer e in
+    let last =
+        finish_sound raw ending answer hit.1 in
+    let first = (eqb-eq-true_iff b 34).0 hit.0 in
+    let body :
+        rest ≡ raw ++ (34 ∷ last.0) =
+        sym (take-append-drop n rest)
+          ∙ ap (λ xs. raw ++ xs) last.3 in
+    (raw,
+     last.0,
+     last.1,
+     last.2,
+     ap (λ x. x ∷ rest) first
+       ∙ ap (λ xs. 34 ∷ xs) body)
+
+-- ---- Public theorem
+
+pub parse_string_sound :
+    (input answer : Bytes)
+    → parse_string input ≡ Some answer
+    → Accepts input answer
+parse_string_sound input answer e =
+    let text = left input in
+    let hit =
+        gate (leb (length input) 1048576)
+          (quoted text) answer e in
+    let leading = padding input in
+    let middle = quoted_sound text answer hit.1 in
+    let exact :
+        input ≡ leading.0 ++
+          (34 ∷ (middle.0 ++ (34 ∷ middle.1))) =
+        leading.2
+          ∙ ap (λ xs. leading.0 ++ xs) middle.4 in
+    (leading.0,
+     middle.0,
+     middle.1,
+     leading.1,
+     middle.2,
+     middle.3,
+     exact,
+     (leb-eq-true_iff (length input) 1048576).0 hit.0)
+
+pub decoded_bound :
+    (input answer : Bytes)
+    → parse_string input ≡ Some answer
+    → length answer ≤ 262144
+decoded_bound input answer e =
+    let accepted = parse_string_sound input answer e in
+    omega only (accepted.4.3, accepted.4.4)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Independent bounded JSON oracle and Rattle atom fixture audit.
+"""Independent bounded JSON oracle and Rattle atom and string fixture audit.
 
 Run from the repository root:
 
@@ -13,16 +13,17 @@ Optionally compare fixture bytes against an upstream checkout:
 Upstream JSONTestSuite commit:
     1ef36fa01286573e846ac449e8683f8833c5b26a
 
-The original fixture bytes are stored in json_suite.txt.
+String session 2 adds json_strings.txt alongside json_suite.txt.
 See JSONTestSuite.LICENSE for the upstream MIT license.
 
 The Python oracle already describes the intended document profile.
-The Rattle entry point in this session covers non-string primitives.
+The Rattle string subset temporarily excludes Unicode escapes.
 """
 
 import ast
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -170,7 +171,26 @@ def atom(raw):
     return ("bad",)
 
 
-def catalog(lines):
+def string_result(raw):
+    """Expected result for the session-2 string entry point."""
+
+    try:
+        value = decode(raw)
+    except ValueError:
+        return ("bad",)
+
+    if type(value) is not str:
+        return ("bad",)
+
+    # Only inspect escapes after the independent decoder accepted.
+    # Each pair of backslashes consumes one token here.
+    if b"\\u" in re.findall(rb"\\.", raw):
+        return ("deferred", value.encode("utf-8"))
+
+    return ("string", value.encode("utf-8"))
+
+
+def catalog(lines, oracle):
     """Read literal test calls without executing Rattle source."""
 
     cases = {}
@@ -209,7 +229,7 @@ def catalog(lines):
                 extra.append(ast.literal_eval(arg))
 
         want = (call.func.id, *extra)
-        got = atom(raw)
+        got = oracle(raw)
 
         if raw in cases or want != got:
             raise AssertionError((raw, want, got))
@@ -228,15 +248,16 @@ def accepted(raw):
     return True
 
 
-def suite(lines, cases, checkout=None):
+def suite(lines, atoms, strings, checkout=None):
     """Check exact upstream bytes and explicit implementation decisions."""
 
     found = set()
-    complete = 0
-    projected = 0
-    future = 0
 
-    for line in lines.splitlines():
+    # Complete atoms, projected atoms, complete strings, projected
+    # strings, deferred Unicode pair, outside-domain BOM object.
+    counts = [0, 0, 0, 0, 0, 0]
+
+    for line in lines:
         name, digest, text = line.split()
         raw = b"" if text == "-" else bytes.fromhex(text)
 
@@ -259,7 +280,8 @@ def suite(lines, cases, checkout=None):
             # Exact numeric spellings require no numeric conversion.
             want = True
         elif name.startswith(("i_structure_", "i_string_")):
-            # The selected cases contain a BOM or unmatched surrogate.
+            # Selected cases contain BOM, unmatched surrogate or
+            # a surrogate encoded directly as invalid UTF-8.
             want = False
         else:
             raise AssertionError(("unclassified fixture", name))
@@ -267,37 +289,40 @@ def suite(lines, cases, checkout=None):
         if accepted(raw) != want:
             raise AssertionError(("document", name))
 
-        if name.startswith(("i_structure_", "i_string_", "y_string_")):
-            future += 1
+        if name == "i_structure_UTF-8_BOM_empty_object.json":
+            if strings.get(raw) != ("bad",):
+                raise AssertionError(name)
+            counts[5] += 1
             continue
 
-        if raw.startswith(b"["):
-            if not raw.endswith(b"]"):
-                raise AssertionError(name)
+        projected = raw.startswith(b"[")
 
-            part = raw[1:-1]
-            projected += 1
+        if projected and not raw.endswith(b"]"):
+            raise AssertionError(name)
+
+        part = raw[1:-1] if projected else raw
+
+        if "_string_" in name or name == "y_structure_lonely_string.json":
+            result = strings[part]
+
+            if result[0] == "deferred":
+                if name != "y_string_accepted_surrogate_pair.json":
+                    raise AssertionError(name)
+                counts[4] += 1
+            else:
+                counts[2 + int(projected)] += 1
         else:
-            part = raw
-            complete += 1
+            result = atoms[part]
+            counts[int(projected)] += 1
 
-        if part not in cases or (cases[part][0] != "bad") != want:
-            raise AssertionError(("atom", name))
+        if (result[0] != "bad") != want:
+            raise AssertionError(("primitive", name, result))
 
-    if (len(found), complete, projected, future) != (28, 9, 15, 4):
-        raise AssertionError((len(found), complete, projected, future))
+    if len(found) != 44 or counts != [9, 15, 5, 13, 1, 1]:
+        raise AssertionError((len(found), counts))
 
-    print(
-        "JSONTestSuite PASS",
-        len(found),
-        "files,",
-        complete,
-        "complete atom cases,",
-        projected,
-        "projected cases,",
-        future,
-        "future document cases",
-    )
+    print("JSONTestSuite PASS 44 files, atoms 9+15, strings 5+13,"
+          " 1 deferred pair, 1 BOM object")
 
 
 def many(n):
@@ -376,22 +401,33 @@ def main():
     if checkout and (checkout / "LICENSE").read_bytes() != license_bytes:
         raise AssertionError("upstream license")
 
-    source = SOURCE.read_text(encoding="utf-8")
-    start = "// BEGIN JSON ATOM CATALOG"
-    end = "// END JSON ATOM CATALOG"
+    def read(path, kind, oracle):
+        source = path.read_text(encoding="utf-8")
+        start = f"// BEGIN JSON {kind} CATALOG"
+        end = f"// END JSON {kind} CATALOG"
 
-    if source.count(start) != 1 or source.count(end) != 1:
-        raise AssertionError("catalog markers")
+        if source.count(start) != 1 or source.count(end) != 1:
+            raise AssertionError(("catalog markers", kind))
 
-    body = source.split(start, 1)[1].split(end, 1)[0]
-    cases = catalog(body)
+        body = source.split(start, 1)[1].split(end, 1)[0]
+        return catalog(body, oracle)
 
-    if len(cases) != 69:
-        raise AssertionError(("literal count", len(cases)))
+    atoms = read(SOURCE, "ATOM", atom)
+    strings = read(SOURCE.with_name("string_tests.rt"), "STRING", string_result)
 
-    print("JSON atom catalog PASS", len(cases), "distinct cases")
+    counts = tuple(sum(v[0] == k for v in strings.values())
+                   for k in ("string", "bad", "deferred"))
 
-    suite((HERE / "json_suite.txt").read_text(), cases, checkout)
+    if len(atoms) != 69 or len(strings) != 75 or counts != (25, 46, 4):
+        raise AssertionError((len(atoms), len(strings), counts))
+
+    print("JSON atom catalog PASS 69 distinct cases")
+    print("JSON string catalog PASS 75 cases, 25 decoded, 46 rejected, 4 deferred")
+
+    lines = (HERE / "json_suite.txt").read_text().splitlines()
+    lines += (HERE / "json_strings.txt").read_text().splitlines()
+
+    suite(lines, atoms, strings, checkout)
     boundaries()
 
     print("JSONTestSuite revision", REVISION)

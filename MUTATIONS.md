@@ -358,3 +358,39 @@ holds, and only `AtomGrammar.antt` (where a sign before the integer
 part can only be a minus, RFC 8259 §6) fails. The tests also include
 the counterexample `+1`.
 
+## JSON: strings and short escapes (session 2)
+
+Run 2026-12-19 on the same x86-64 RunPod CPU pod, upstream `3237c149`,
+`bazel build --config=recheck --jobs=12 //json:json`, applying the
+edits in `tests/mutations/json-strings.json` one row at a time (each
+edit site matched exactly once; baseline restored and rebuilt green,
+rc 0, after the run). J01–J10 were rerun on the new baseline afterwards
+and were all rejected again.
+
+The string parser accepts one complete JSON string with optional JSON
+whitespace, strictly validated UTF-8 and the eight short escapes.
+Spelling limit 262144 bytes between the quotation marks; whole input
+limit 1048576 bytes. `\uXXXX` escapes are rejected in this stage and
+carry explicit "deferred" test expectations.
+
+| ID | Change | Intended check | Result |
+|---|---|---|---|
+| S01 | Complete-input limit raised by one | `parse_string` exact result | Rejected: `strings-parse_string` goal `returns` (strings.rt line 227) |
+| S02 | Spelling limit raised by one | `content` exact result | Rejected: `strings-content` goal `returns` (strings.rt line 180) |
+| S03 | Treat an escaped quote as the closing quote | closing scan | Rejected: `strings-closing` goal `returns-then-b-eq34` (strings.rt line 34) |
+| S04 | Lose reverse-solidus parity in the closing scan | closing scan invariant | Rejected: `strings-closing` goal `seek-preserved` (strings.rt line 38) |
+| S05 | Admit unescaped byte 31 | `plain` exact result | Rejected: `strings-plain` goal `returns` (strings.rt line 72) |
+| S06 | Decode `\/` as `\` | `short` exact result | Rejected: `strings-short` goal `returns-then-b-eq47` (strings.rt line 119) |
+| S07 | Append the escape code instead of the decoded byte | decoder loop invariant | Rejected: `strings-unescape` goal `loop-b-preserved` (strings.rt line 136) |
+| S08 | Accept an unfinished escape at the end of the decoder input | decoder exact result | Rejected: `strings-unescape` goal `returns` (strings.rt line 156) |
+| S09 | Invert the raw UTF-8 validation guard | `content` exact result | Rejected: `strings-content` goals `returns-then-utf8` and `returns` (strings.rt lines 177, 180) |
+| S10 | Ignore non-whitespace after the closing quote | `finish` exact result | Rejected: `strings-finish` goal `returns` (strings.rt line 194) |
+| S11 | Coordinated: decode `\n` as carriage return (13) in both the code and the executable specification | Independent `Escape` table in `StringGrammar.antt` | Rejected: `json/specs/StringGrammar.antt:266:5`, "the two types differ only where one has `13` (expected) and the other has `10` (found)" |
+
+S11 is the paired change: with code and executable specification
+changed the same way, every exact-result goal still holds, and only the
+separately written escape table (`line_feed : Escape 110 10`) fails, at
+the `line_feed` step of the control-escape correspondence proof.
+
+S08 changes the private decoder; a complete public input with an
+unfinished escape is also rejected earlier, by the closing-quote scan.

@@ -2,6 +2,9 @@
 
 -- Adapted from response/proofs/Invariants.antt and
 -- martinshane/rattle-web http/proofs/Invariants.antt.
+--
+-- Session 2 adds the closing-quote scan and exact decoder
+-- accumulator invariants.
 
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
@@ -9,13 +12,18 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.json.crate.given use
     scan-left-given,
     scan-digits-given,
-    scan-tail-given
+    scan-tail-given,
+    strings-closing-given,
+    strings-unescape-given
 
 from Rattle.json.specs use
     left, digits, tail
 
+from Rattle.json.specs.Strings use
+    closing, run
+
 from RattleGenerated.Prelude use
-    length, ◌≡◌
+    [], false, length, ◌≡◌
 
 abbrev pub scan-left {𝓁} :
     scan-left-given {𝓁, _}
@@ -39,4 +47,26 @@ scan-tail = record {
   strip = λ now.
       tail now.args.input.now ≡ tail now.rest.now;
   strip-measure = λ now. length now.rest;
+}
+
+-- A pending escape changes how the next quotation mark is read.
+
+abbrev pub strings-closing {𝓁} :
+    strings-closing-given {𝓁, _}
+strings-closing = record {
+  seek = λ now.
+      closing false now.args.input.now
+        ≡ closing now.pending now.rest.now;
+  seek-measure = λ now. length now.rest;
+}
+
+-- Finishing the remaining bytes with the current pending state
+-- and accumulated output has exactly the original optional result.
+
+abbrev pub strings-unescape {𝓁} :
+    strings-unescape-given {𝓁, _}
+strings-unescape = record {
+  loop-b = λ now.
+      run now.args.raw.now false []
+        ≡ run now.b-iterator now.pending now.out;
 }

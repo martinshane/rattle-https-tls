@@ -1,0 +1,117 @@
+[
+  [
+    "S01",
+    [
+      [
+        "json/src/strings.rt",
+        "input.len() > 1048576",
+        "input.len() > 1048577"
+      ]
+    ]
+  ],
+  [
+    "S02",
+    [
+      [
+        "json/src/strings.rt",
+        "raw.len() > 262144",
+        "raw.len() > 262145"
+      ]
+    ]
+  ],
+  [
+    "S03",
+    [
+      [
+        "json/src/strings.rt",
+        "if !pending && *b == b'\"' {",
+        "if *b == b'\"' {"
+      ]
+    ]
+  ],
+  [
+    "S04",
+    [
+      [
+        "json/src/strings.rt",
+        "pending = !pending && *b == b'\\\\';",
+        "pending = *b == b'\\\\';"
+      ]
+    ]
+  ],
+  [
+    "S05",
+    [
+      [
+        "json/src/strings.rt",
+        "b >= 32 && b != b'\"'",
+        "b >= 31 && b != b'\"'"
+      ]
+    ]
+  ],
+  [
+    "S06",
+    [
+      [
+        "json/src/strings.rt",
+        "return Some(47);",
+        "return Some(92);"
+      ]
+    ]
+  ],
+  [
+    "S07",
+    [
+      [
+        "json/src/strings.rt",
+        "out.push(decoded);",
+        "out.push(b);"
+      ]
+    ]
+  ],
+  [
+    "S08",
+    [
+      [
+        "json/src/strings.rt",
+        "if pending {\n        return None;\n    }",
+        "if pending && false {\n        return None;\n    }"
+      ]
+    ]
+  ],
+  [
+    "S09",
+    [
+      [
+        "json/src/strings.rt",
+        "if !utf8(raw) {",
+        "if utf8(raw) {"
+      ]
+    ]
+  ],
+  [
+    "S10",
+    [
+      [
+        "json/src/strings.rt",
+        "|| !scan::empty(scan::left(after))",
+        "|| false"
+      ]
+    ]
+  ],
+  [
+    "S11",
+    [
+      [
+        "json/src/strings.rt",
+        "return Some(10);",
+        "return Some(13);"
+      ],
+      [
+        "json/specs/Strings.antt",
+        "mapping b 110 10",
+        "mapping b 110 13"
+      ]
+    ]
+  ]
+]

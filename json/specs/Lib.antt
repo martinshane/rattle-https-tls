@@ -4,8 +4,14 @@
 --
 -- AtomGrammar supplies an independent decomposition grammar and
 -- the soundness theorem for this entry point.
+--
+-- Session 2 registers Strings and StringGrammar separately so the
+-- executable atom specification and its independent grammar remain
+-- unchanged.
 
 pub mod AtomGrammar
+pub mod Strings
+pub mod StringGrammar
 
 from RattleGenerated.Prelude use
     Bool, List, Option, None, Some, [],

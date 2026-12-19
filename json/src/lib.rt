@@ -8,15 +8,23 @@
 //! Number spellings are borrowed exactly. No numeric conversion
 //! or normalization takes place.
 //!
-//! Strings, objects and arrays belong to the document parser.
+//! Session 2 adds parse_string and its independent test module.
+//! Strings currently support raw UTF-8 and the eight short escapes.
+//! Unicode escapes belong to session 3.
 
 #![targets("x86_64-linux")]
 
 mod scan;
 mod number;
+mod strings;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod string_tests;
+
+pub use strings::parse_string;
 
 use std::marker::Model;
 

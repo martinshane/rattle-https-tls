@@ -2,6 +2,9 @@
 
 -- Adapted from response/proofs/Lib.antt and
 -- martinshane/rattle-web http/proofs/Lib.antt.
+--
+-- Session 2 relates upstream's UTF-8 contracts to the executable
+-- Boolean specification. No UTF-8 decoder is reimplemented here.
 
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
@@ -11,17 +14,27 @@ from Rattle.core.specs.Lemmas.Unsafe.Elements use is_nil
 from Rattle.core.specs.Lemmas.Traits.CmpLists use nat_eq_is_eqb
 from Rattle.core.specs.Traits.Cmp use list_eq
 
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
+
 from Rattle.json.crate.needs use
-    scan-same-returns-goal
+    scan-same-returns-goal,
+    strings-utf8-returns-goal,
+    strings-checked-returns-goal
 
 from Rattle.json.specs use
     Bytes, empty
 
+from Rattle.json.specs.Strings use checked
+from RattleOwnership.References use RefValue
+
 from RattleGenerated.Prelude use
-    Bool, [], eqb, length, refl, ℕ,
+    Bool, Err, Ok, Result, Option, None, Some, [],
+    cond, eqb, false, length, refl, true, ℕ,
     ◌∷◌, ◌≡◌
 
-from std.Path use ap, ◌∙◌
+from std.Path use ap, sym, ◌∙◌
 
 pub empty_eq :
     (xs : Bytes)
@@ -39,3 +52,76 @@ scan-same-returns it =
     ∙ ap (λ (f : ℕ → ℕ → Bool).
         list_eq f it.args.left.now it.args.right.now)
         nat_eq_is_eqb
+
+-- ---- UTF-8 decision
+
+rejected :
+    (xs : Bytes)
+    → ¬ (IsUtf8 xs)
+    → (answer : Bool)
+    → is_utf8 xs ≡ answer
+    → false ≡ answer
+rejected xs invalid true e =
+    absurd (invalid (test_out xs e))
+rejected _ _ false _ = refl
+
+-- The borrowed conversion returns an exact copy of the original
+-- byte model or proves that it cannot be a UTF-8 encoding.
+
+borrowed :
+    {E : Type 0}
+    → (xs : Bytes)
+    → (r : Result (RefValue Bytes) E)
+    → (elim r as (λ _. Type 0) [
+         | Ok text ↦ IsUtf8 xs × (text.now ≡ xs)
+         | Err _ ↦ ¬ (IsUtf8 xs)
+       ])
+    → (elim r as (λ _. Bool) [
+         | Ok _ ↦ true
+         | Err _ ↦ false
+       ]) ≡ is_utf8 xs
+borrowed xs (Ok _) h =
+    sym (test_in {bytes = xs} h.0)
+borrowed xs (Err _) h =
+    rejected xs h (is_utf8 xs) refl
+
+pub strings-utf8-returns {𝓁} :
+    strings-utf8-returns-goal {𝓁}
+strings-utf8-returns it =
+    it.is_ok.ensures.value
+    ∙ borrowed it.args.raw.now
+        it.from_utf8.result
+        it.from_utf8.ensures.value
+
+-- ---- Owned conversion
+
+-- String::from_utf8 validates the Vec and preserves its exact bytes.
+-- Result::ok discards only the error description.
+
+owned :
+    {E : Type 0}
+    → (xs : Bytes)
+    → (r : Result Bytes E)
+    → (elim r as (λ _. Type 0) [
+         | Ok text ↦ IsUtf8 xs × (text ≡ xs)
+         | Err _ ↦ ¬ (IsUtf8 xs)
+       ])
+    → (elim r as (λ _. Option Bytes) [
+         | Ok text ↦ Some text
+         | Err _ ↦ None
+       ]) ≡ checked xs
+owned xs (Ok text) h =
+    ap Some h.1
+      ∙ sym (ap (λ b. cond b (Some xs) None)
+          (test_in {bytes = xs} h.0))
+owned xs (Err _) h =
+    ap (λ b. cond b (Some xs) None)
+      (rejected xs h (is_utf8 xs) refl)
+
+pub strings-checked-returns {𝓁} :
+    strings-checked-returns-goal {𝓁}
+strings-checked-returns it =
+    it.ok.ensures.value
+    ∙ owned it.args.raw
+        it.from_utf8.result
+        it.from_utf8.ensures.value
