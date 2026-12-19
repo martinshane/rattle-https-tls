@@ -556,3 +556,55 @@ the 49 earlier J/S/E/L changes were rerun and rejected again. D16 and D17
 change the code and the executable specification together, so every
 exact-agreement goal still held; only the separate `fits` and `depth`
 clauses failed (`16384 + 1 ≤ 16384` and `64 ≤ 64 → 65 ≤ 64`).
+
+## JSON independent document grammar
+
+The structural soundness theorem relates the executable document
+recognizer to an independently defined inductive grammar over the
+lexical tape. The grammar requires one complete root value, balanced
+containers, the correct separators, a maximum enclosing depth of 64,
+and at most 16384 entries per collection.
+
+G01 and G02 change the executable Rattle implementation and its
+executable AnTT specification together. The independent grammar
+continues to require an actual element or member after a comma.
+
+G03–G06 change only the independently stated grammar. They test the
+correspondence proof's dependence on punctuation and bounds.
+
+The mutation catalog is `tests/mutations/json-grammar.json`.
+
+| ID | Mutation | Expected detection | Result |
+|---|---|---|---|
+| G01 | Accept `[1,]` in both recognizers | `DocumentSound.choose_sound`, required array element | Rejected: `DocumentSound.antt:247:61` (expected `Effect fs ts (item t.kind n)`) |
+| G02 | Accept `{"a":1,}` in both recognizers | `DocumentSound.choose_sound`, required object member | Rejected: `DocumentSound.antt:250:60` |
+| G03 | Require byte 59 instead of colon in the independent object grammar | `DocumentSound.colon_sound` | Rejected: `DocumentSound.antt:212:9` |
+| G04 | Reduce the independent array entry limit to 16383 | `DocumentSound.item_sound` | Rejected: `DocumentSound.antt:142:9` |
+| G05 | Reduce the independent object nesting limit to 63 | `DocumentSound.value_sound` | Rejected: `DocumentSound.antt:126:56` |
+| G06 | Require byte 59 instead of comma between array elements | `DocumentSound.array_end` | Rejected: `DocumentSound.antt:166:54` |
+
+### Coordinated-mutation controls
+
+The same G01 and G02 edits were built against the round-12 proof set
+(the three grammar modules and their registrations removed) in an
+isolated copy of the workspace.
+
+| ID | Round-12 control build | Independent grammar build |
+|---|---|---|
+| G01 | Built and proved (rc 0) | Rejected |
+| G02 | Built and proved (rc 0) | Rejected |
+
+So before this proof, a trailing comma accepted consistently by the
+code and its executable specification passed every proof; only tests
+could catch it (we did not run the test suite against these two
+mutations).
+
+These checks concern structural soundness. Grammar completeness and
+decoded-key lookup semantics are separate proof obligations.
+
+Run 2026-12-19 on the pinned compiler (`--config=recheck`, `checked=off`):
+G01–G06 rejected at the locations listed, baseline restored and rebuilt
+(rc 0). The 66 earlier D/L/E/S/J changes were rerun and rejected again.
+D16 now fails first in `DocumentSound.antt:66:59` (`count_bound`) and D17
+in `DocumentStack.antt:114:51` (`nest_sound`): the grammar's
+independent limits catch the coordinated limit changes too.

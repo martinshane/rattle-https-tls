@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, and so are a bounded tokenizer that splits a whole JSON text into exact source ranges and a bounded document recognizer (`json::parse`) that checks arrays and objects are well formed; an independent grammar proof for whole documents, and key lookup, are not done yet. The demo programs are not done yet. Rattle itself is an unaudited research preview.
+> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, and so are a bounded tokenizer that splits a whole JSON text into exact source ranges and a bounded document recognizer (`json::parse`) that checks arrays and objects are well formed, with a separate proof that everything it accepts fits an independent grammar for whole documents; key lookup is not done yet. The demo programs are not done yet. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -29,7 +29,7 @@ The current scope assumes caller-supplied serialized JSON. JSON encoding and str
 | URL parsing (`https://` only, DNS hostnames, port, path, query) | **Proven** in Rattle, FFI-free (`url/`) |
 | GET and POST request construction (validated headers, bounded POST bodies) | **Proven** in Rattle, FFI-free (`request/`) |
 | HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | **Proven** in Rattle, FFI-free (`response/`) |
-| JSON parsing | **In progress:** non-string values (`null`, `true`, `false`, numbers) and strings (short and `\uXXXX` escapes) a bounded tokenizer with exact source offsets, and a bounded document recognizer (arrays/objects, depth ≤ 64) proven equal to its executable specification, FFI-free (`json/`); independent document-grammar theorem and key lookup planned |
+| JSON parsing | **In progress:** non-string values (`null`, `true`, `false`, numbers) and strings (short and `\uXXXX` escapes) a bounded tokenizer with exact source offsets, and a bounded document recognizer (arrays/objects, depth ≤ 64) proven equal to its executable specification and sound against an independent document grammar, FFI-free (`json/`); key lookup planned |
 | TLS 1.2, certificate and hostname validation | Trusted BearSSL 0.6 (sha256-pinned) and configuration; runtime-tested, not proven |
 | Socket I/O and TLS integration | Trusted C wrapper (`tls/c/`), one named axiom; runtime-tested, not proven |
 
@@ -395,10 +395,8 @@ What the compiler checked (same setup as above):
 - **Separate bounds.** Two contracts independent of that agreement: a
   successful slot reservation never yields more than 16,384 entries, and
   no transition takes the stack from at most 64 saved states to more.
-- **Not yet proven:** an independent grammar for whole documents (the
-  earlier pieces each have one). Today's guarantee is agreement with the
-  executable specification plus the two bounds; the grammar theorem is
-  the next step.
+- **Independent grammar:** added in the sixth piece below (soundness
+  only).
 - **Tests and mutations.** 22 JSON test functions passed (6 new,
   including 65,535/65,536/65,537-token and 64/65-deep boundaries).
   Seventeen deliberate changes (D01–D17, [MUTATIONS.md](MUTATIONS.md))
@@ -417,6 +415,44 @@ What the compiler checked (same setup as above):
   invariant. Claude added two short proofs in `json/proofs/Lib.antt`
   that carry that invariant across the struct's model; nothing in the code or
   contracts changed.
+
+### `json`: sixth piece, independent grammar for whole documents
+
+[`json/specs/DocumentGrammar.antt`](json/specs/DocumentGrammar.antt)
+defines JSON documents over the token list as an inductive grammar that
+never mentions the recognizer, its stack or its transitions: a value is
+an atom, a string, or a bracketed array/object; a comma must be followed
+by a real element or member; a member is a string key, a colon and a
+value; opening a container needs depth + 1 ≤ 64, and each entry needs
+its position + 1 ≤ 16,384. `Complete` means one value uses the whole
+token list.
+
+What the compiler checked:
+
+- **Soundness** ([`json/specs/DocumentSound.antt`](json/specs/DocumentSound.antt),
+  `parse_sound`): if the executable specification accepts an input, the
+  stored bytes are that input, the token list is what the independent
+  tokenizer grammar describes, and the token list is `Complete` under the
+  document grammar. `result_sound` connects this to what `json::parse`
+  returns through its existing contract. The proof walks a successful
+  run backwards, rebuilding grammar evidence from the stack
+  ([`DocumentStack.antt`](json/specs/DocumentStack.antt)). No code,
+  contract or test changed; the 22 JSON tests still pass.
+- **Not proven:** completeness (that every document the grammar allows
+  is accepted). The fixtures check acceptance in practice.
+- **Mutations.** G01 and G02 make both the code and the executable
+  specification accept a trailing comma (`[1,]`, `{"a":1,}`). Built
+  against the previous proofs, both **compiled and proved** (we ran that
+  control); with the grammar proof present, both are rejected at
+  `DocumentSound.antt:247` / `:250`. G03–G06 change the grammar alone
+  (colon byte, comma byte, entry limit, depth limit) and are each
+  rejected. All 66 earlier JSON mutations were rerun and rejected again;
+  D16 and D17 (the coordinated limit changes) now fail first in the
+  grammar proof (round 12 had them failing only at the separate bounds). Total: 72 JSON
+  mutations, all rejected ([MUTATIONS.md](MUTATIONS.md)).
+- **How it was written.** Codex wrote the three grammar/proof files and
+  the mutation list in one round and predicted each failure location;
+  all six matched on the first build, and the files needed no edits.
 
 ### `tls`: HTTPS transport (trusted C, conditional verdict)
 

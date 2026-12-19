@@ -1,0 +1,338 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Backward simulation from successful recognition to a derivation.
+-- The productions live in DocumentGrammar, the vector proof in
+-- DocumentStack. Only run_sound recurses on the input here.
+
+from Rattle.json.specs use Bytes
+from Rattle.json.specs.Tape use
+    Kind, Mark, Text, Primitive, Token, Tokens, lex
+use Rattle.json.specs.TapeGrammar as lexical
+
+from Rattle.json.specs.DocumentGrammar use
+    Value, Complete, primitive_value, string_value, array_value,
+    object_value, empty_array, array_entries, element, end_array,
+    more_elements, empty_object, object_entries, field, binding,
+    end_object, more_members
+
+from Rattle.json.specs.Document use
+    Frame, Root, Done, ArrayStart, ArrayItem, ArrayEnd,
+    ObjectStart, ObjectKey, Colon, Member, ObjectEnd,
+    Action, Reject, Shift, Nest, Close, Stack,
+    mark, value, slot, item, name, key, separator, choose,
+    run, accepts, Parsed, pack, Valid, finish, parse
+
+from Rattle.json.specs.DocumentStack use
+    Chain, Effect, execute_sound
+
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, [], cond, eqb, false, length, refl,
+    true, ℕ, ◌+◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+from Rattle.core.specs.Lemmas.Unsafe.Elements use is_nil
+from native.Bool use eqb-eq-true_iff, ltb-eq-true_iff
+from std.Bool use false≢true
+from std.List use reverse
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none-ne-some, some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Successful guards
+
+branch :
+    (fs : Stack) (ts : Tokens) (b : Bool) (a other : Action)
+    → Effect fs ts (cond b a other)
+    → ((b ≡ true) × Effect fs ts a) ⊎ Effect fs ts other
+branch _ _ true _ _ h = inl (refl, h)
+branch _ _ false _ _ h = inr h
+
+guard :
+    (fs : Stack) (ts : Tokens) (b : Bool) (a : Action)
+    → Effect fs ts (cond b a Reject)
+    → (b ≡ true) × Effect fs ts a
+guard _ _ true _ h = (refl, h)
+guard _ _ false _ h = absurd h
+
+marked :
+    (k : Kind) (b : ℕ)
+    → mark k b ≡ true
+    → k ≡ Mark b
+marked (Mark x) b e = ap Mark ((eqb-eq-true_iff x b).0 e)
+marked (Text _) _ e = absurd (false≢true e)
+marked (Primitive _) _ e = absurd (false≢true e)
+
+count_bound :
+    (n : ℕ) → slot n ≡ true → n + 1 ≤ 16384
+count_bound n e = omega only ((ltb-eq-true_iff n 16384).0 e)
+
+-- A close hands the suffix to the enclosing continuation.
+-- The other branch still owes its entire production.
+
+closing :
+    (fs : Stack) (ts : Tokens) (k : Kind) (b : ℕ) (other : Action)
+    → Effect fs ts (cond (mark k b) Close other)
+    → ((k ≡ Mark b) × Chain fs ts) ⊎ Effect fs ts other
+closing fs ts k b other h =
+    elim (branch fs ts (mark k b) Close other h) [
+      | inl hit ↦ inl (marked k b hit.0, hit.1)
+      | inr later ↦ inr later
+    ]
+
+separator_sound :
+    (fs : Stack) (ts : Tokens) (k : Kind) (b : ℕ) (f : Frame)
+    → Effect fs ts (separator k b f)
+    → ((k ≡ Mark b) × Chain fs ts)
+      ⊎ ((k ≡ Mark 44) × Chain (f ∷ fs) ts)
+separator_sound fs ts k b f h =
+    let comma = cond (mark k 44) (Shift f) Reject in
+    elim (closing fs ts k b comma h) [
+      | inl hit ↦ inl hit
+      | inr later ↦
+          let part = guard fs ts (mark k 44) (Shift f) later in
+          inr (marked k 44 part.0, part.1)
+    ]
+
+-- ---- One value followed by a specified continuation
+
+abbrev Read : Stack → Token → Tokens → Frame → Type 0
+Read fs t ts p =
+    (ys : Tokens)
+    × Value (length fs) (t ∷ ts) ys
+    × Chain (p ∷ fs) ys
+
+value_sound :
+    (fs : Stack) (t : Token) (ts : Tokens) (p : Frame) (k : Kind)
+    → t.kind ≡ k
+    → Effect fs ts (value k p)
+    → Read fs t ts p
+value_sound fs t ts p (Primitive a) is h =
+    (ts, primitive_value (length fs) t ts a is, h)
+value_sound fs t ts p (Text raw) is h =
+    (ts, string_value (length fs) t ts raw is, h)
+value_sound fs t ts p (Mark b) is h =
+    let other = cond (eqb b 123) (Nest p ObjectStart) Reject in
+    elim (branch fs ts (eqb b 91) (Nest p ArrayStart) other h) [
+      | inl hit ↦
+          let child = hit.1.1 in
+          let bracket = is ∙ ap Mark ((eqb-eq-true_iff b 91).0 hit.0) in
+          (child.0,
+           array_value (length fs) t ts child.0 bracket hit.1.0 child.1,
+           child.2)
+      | inr later ↦
+          let hit = guard fs ts (eqb b 123) (Nest p ObjectStart) later in
+          let child = hit.1.1 in
+          let brace = is ∙ ap Mark ((eqb-eq-true_iff b 123).0 hit.0) in
+          (child.0,
+           object_value (length fs) t ts child.0 brace hit.1.0 child.1,
+           child.2)
+    ]
+
+-- ---- Arrays
+
+item_sound :
+    (fs : Stack) (t : Token) (ts : Tokens) (n : ℕ)
+    → Effect fs ts (item t.kind n)
+    → Chain (ArrayItem n ∷ fs) (t ∷ ts)
+item_sound fs t ts n h =
+    let p = ArrayEnd (n + 1) in
+    let hit = guard fs ts (slot n) (value t.kind p) h in
+    let v = value_sound fs t ts p t.kind refl hit.1 in
+    (v.2.0,
+     element (length fs) n (t ∷ ts) v.0 v.2.0
+       (count_bound n hit.0) v.1 v.2.1,
+     v.2.2)
+
+array_start :
+    (fs : Stack) (t : Token) (ts : Tokens)
+    → Effect fs ts (choose ArrayStart t.kind)
+    → Chain (ArrayStart ∷ fs) (t ∷ ts)
+array_start fs t ts h =
+    elim (closing fs ts t.kind 93 (item t.kind 0) h) [
+      | inl hit ↦ (ts, empty_array (length fs) t ts hit.0, hit.1)
+      | inr later ↦
+          let a = item_sound fs t ts 0 later in
+          (a.0, array_entries (length fs) (t ∷ ts) a.0 a.1, a.2)
+    ]
+
+array_end :
+    (fs : Stack) (t : Token) (ts : Tokens) (n : ℕ)
+    → Effect fs ts (choose (ArrayEnd n) t.kind)
+    → Chain (ArrayEnd n ∷ fs) (t ∷ ts)
+array_end fs t ts n h =
+    elim (separator_sound fs ts t.kind 93 (ArrayItem n) h) [
+      | inl hit ↦ (ts, end_array (length fs) n t ts hit.0, hit.1)
+      | inr more ↦
+          let a = more.1 in
+          (a.0, more_elements (length fs) n t ts a.0 more.0 a.1, a.2)
+    ]
+
+-- ---- Objects
+
+name_sound :
+    (fs : Stack) (ts : Tokens) (n : ℕ) (k : Kind)
+    → Effect fs ts (name k n)
+    → (raw : Bytes) × (k ≡ Text raw) × Chain (Colon (n + 1) ∷ fs) ts
+name_sound _ _ _ (Mark _) h = absurd h
+name_sound _ _ _ (Text raw) h = (raw, refl, h)
+name_sound _ _ _ (Primitive _) h = absurd h
+
+key_sound :
+    (fs : Stack) (t : Token) (ts : Tokens) (n : ℕ)
+    → Effect fs ts (key t.kind n)
+    → Chain (ObjectKey n ∷ fs) (t ∷ ts)
+key_sound fs t ts n h =
+    let hit = guard fs ts (slot n) (name t.kind n) h in
+    let k = name_sound fs ts n t.kind hit.1 in
+    (k.2.0,
+     field (length fs) n t k.0 ts k.2.0
+       (count_bound n hit.0) k.1 k.2.1,
+     k.2.2)
+
+object_start :
+    (fs : Stack) (t : Token) (ts : Tokens)
+    → Effect fs ts (choose ObjectStart t.kind)
+    → Chain (ObjectStart ∷ fs) (t ∷ ts)
+object_start fs t ts h =
+    elim (closing fs ts t.kind 125 (key t.kind 0) h) [
+      | inl hit ↦ (ts, empty_object (length fs) t ts hit.0, hit.1)
+      | inr later ↦
+          let a = key_sound fs t ts 0 later in
+          (a.0, object_entries (length fs) (t ∷ ts) a.0 a.1, a.2)
+    ]
+
+colon_sound :
+    (fs : Stack) (t : Token) (ts : Tokens) (n : ℕ)
+    → Effect fs ts (choose (Colon n) t.kind)
+    → Chain (Colon n ∷ fs) (t ∷ ts)
+colon_sound fs t ts n h =
+    let hit = guard fs ts (mark t.kind 58) (Shift (Member n)) h in
+    let a = hit.1 in
+    (a.0,
+     binding (length fs) n t ts a.1.0 a.0
+       (marked t.kind 58 hit.0) a.1.1 a.1.2,
+     a.2)
+
+member_sound :
+    (fs : Stack) (t : Token) (ts : Tokens) (n : ℕ)
+    → Effect fs ts (choose (Member n) t.kind)
+    → Chain (Member n ∷ fs) (t ∷ ts)
+member_sound fs t ts n h =
+    let v = value_sound fs t ts (ObjectEnd n) t.kind refl h in
+    (v.2.0, (v.0, v.1, v.2.1), v.2.2)
+
+object_end :
+    (fs : Stack) (t : Token) (ts : Tokens) (n : ℕ)
+    → Effect fs ts (choose (ObjectEnd n) t.kind)
+    → Chain (ObjectEnd n ∷ fs) (t ∷ ts)
+object_end fs t ts n h =
+    elim (separator_sound fs ts t.kind 125 (ObjectKey n) h) [
+      | inl hit ↦ (ts, end_object (length fs) n t ts hit.0, hit.1)
+      | inr more ↦
+          let a = more.1 in
+          (a.0, more_members (length fs) n t ts a.0 more.0 a.1, a.2)
+    ]
+
+-- ---- One backward step. In the two required positions the evidence
+-- must establish an actual element or field, even at a closing mark.
+
+choose_sound :
+    (fs : Stack) (t : Token) (ts : Tokens) (f : Frame)
+    → Effect fs ts (choose f t.kind)
+    → Chain (f ∷ fs) (t ∷ ts)
+choose_sound fs t ts Root h =
+    let v = value_sound fs t ts Done t.kind refl h in
+    (v.2.0, subst (Value (length fs) (t ∷ ts)) v.2.1 v.1, v.2.2)
+choose_sound _ _ _ Done h = absurd h
+choose_sound fs t ts ArrayStart h = array_start fs t ts h
+choose_sound fs t ts (ArrayItem n) h = item_sound fs t ts n h
+choose_sound fs t ts (ArrayEnd n) h = array_end fs t ts n h
+choose_sound fs t ts ObjectStart h = object_start fs t ts h
+choose_sound fs t ts (ObjectKey n) h = key_sound fs t ts n h
+choose_sound fs t ts (Colon n) h = colon_sound fs t ts n h
+choose_sound fs t ts (Member n) h = member_sound fs t ts n h
+choose_sound fs t ts (ObjectEnd n) h = object_end fs t ts n h
+
+-- ---- Only Done with an empty vector accepts EOF.
+
+eof :
+    (f : Frame) (s : Stack)
+    → run [] f s ≡ true
+    → Chain (f ∷ reverse s) []
+eof Root _ e = absurd (false≢true e)
+eof Done s e =
+    let empty = is_nil s ((eqb-eq-true_iff (length s) 0).0 e) in
+    subst (λ (r : Stack). Chain (Done ∷ reverse r) [])
+      (sym empty) ([], refl, refl)
+eof ArrayStart _ e = absurd (false≢true e)
+eof (ArrayItem _) _ e = absurd (false≢true e)
+eof (ArrayEnd _) _ e = absurd (false≢true e)
+eof ObjectStart _ e = absurd (false≢true e)
+eof (ObjectKey _) _ e = absurd (false≢true e)
+eof (Colon _) _ e = absurd (false≢true e)
+eof (Member _) _ e = absurd (false≢true e)
+eof (ObjectEnd _) _ e = absurd (false≢true e)
+
+pub run_sound :
+    (ts : Tokens) (f : Frame) (s : Stack)
+    → run ts f s ≡ true
+    → Chain (f ∷ reverse s) ts
+run_sound [] f s e = eof f s e
+run_sound (t ∷ ts) f s e =
+    choose_sound (reverse s) t ts f
+      (execute_sound ts (λ g r ok. run_sound ts g r ok)
+        s (choose f t.kind) e)
+
+pub accepts_sound :
+    (ts : Tokens) → accepts ts ≡ true → Complete ts
+accepts_sound ts e =
+    let chain = run_sound ts Root [] e in
+    subst (Value 0 ts) chain.2 chain.1
+
+-- ---- Composition with the byte-level lexical theorem
+
+pub valid_sound :
+    (xs : Bytes) (ts : Tokens)
+    → Valid xs ts
+    → lexical.Accepts xs ts × Complete ts
+valid_sound xs ts h =
+    (lexical.lex_sound xs ts h.0, accepts_sound ts h.1)
+
+abbrev pub Accepted : Bytes → Parsed → Type 0
+Accepted xs d =
+    (d.input ≡ xs) × lexical.Accepts xs d.tokens × Complete d.tokens
+
+gate :
+    (b : Bool) (p d : Parsed)
+    → cond b (Some p) None ≡ Some d
+    → (b ≡ true) × (p ≡ d)
+gate true p d e = (refl, some-injective p d e)
+gate false _ d e = absurd (none-ne-some d e)
+
+finish_sound :
+    (xs : Bytes) (candidate : Option Tokens) (d : Parsed)
+    → lex xs ≡ candidate
+    → finish xs candidate ≡ Some d
+    → Accepted xs d
+finish_sound _ None d _ e = absurd (none-ne-some d e)
+finish_sound xs (Some ts) d scanned e =
+    let hit = gate (accepts ts) (pack xs ts) d e in
+    let good = valid_sound xs ts (scanned, hit.0) in
+    let proof : Accepted xs (pack xs ts) = (refl, good.0, good.1) in
+    subst (Accepted xs) hit.1 proof
+
+pub parse_sound :
+    (input : Bytes) (d : Parsed)
+    → parse input ≡ Some d
+    → (d.input ≡ input) × lexical.Accepts input d.tokens × Complete d.tokens
+parse_sound input d e =
+    finish_sound input (lex input) d refl e
+
+-- The first equality is exactly json::parse's existing ensures clause.
+
+pub result_sound :
+    (input : Bytes) (result : Option Parsed) (d : Parsed)
+    → result ≡ parse input
+    → result ≡ Some d
+    → Accepted input d
+result_sound input result d exact found =
+    parse_sound input d (sym exact ∙ found)

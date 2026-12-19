@@ -1,0 +1,22 @@
+[
+  ["G01", [
+    ["json/src/document.rt", "Frame::ArrayItem(n) => item(kind, n),", "Frame::ArrayItem(n) => if mark(kind, b']') { Action::Close } else { item(kind, n) },"],
+    ["json/specs/Document.antt", "choose (ArrayItem n) k = item k n", "choose (ArrayItem n) k = cond (mark k 93) Close (item k n)"]
+  ]],
+  ["G02", [
+    ["json/src/document.rt", "Frame::ObjectKey(n) => key(kind, n),", "Frame::ObjectKey(n) => if mark(kind, b'}') { Action::Close } else { key(kind, n) },"],
+    ["json/specs/Document.antt", "choose (ObjectKey n) k = key k n", "choose (ObjectKey n) k = cond (mark k 125) Close (key k n)"]
+  ]],
+  ["G03", [
+    ["json/specs/DocumentGrammar.antt", "→ t.kind ≡ Mark 58", "→ t.kind ≡ Mark 59"]
+  ]],
+  ["G04", [
+    ["json/specs/DocumentGrammar.antt", "→ n + 1 ≤ 16384\n        → Value d xs mid", "→ n + 1 ≤ 16383\n        → Value d xs mid"]
+  ]],
+  ["G05", [
+    ["json/specs/DocumentGrammar.antt", "→ suc d ≤ 64\n        → ObjectBody", "→ suc d ≤ 63\n        → ObjectBody"]
+  ]],
+  ["G06", [
+    ["json/specs/DocumentGrammar.antt", "→ t.kind ≡ Mark 44\n        → Elements", "→ t.kind ≡ Mark 59\n        → Elements"]
+  ]]
+]

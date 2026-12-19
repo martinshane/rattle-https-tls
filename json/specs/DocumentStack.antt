@@ -1,0 +1,133 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Interpret a machine frame by the part of the grammar still owed.
+-- The machine vector is bottom first. Chain reads innermost first.
+
+from Prim.Native.Nat use suc
+from Rattle.json.specs.Tape use Tokens
+from Rattle.json.specs.DocumentGrammar use
+    Value, ArrayBody, Elements, ArrayTail,
+    ObjectBody, Members, Binding, ObjectTail
+
+from Rattle.json.specs.Document use
+    Frame, Root, Done, ArrayStart, ArrayItem, ArrayEnd,
+    ObjectStart, ObjectKey, Colon, Member, ObjectEnd,
+    Stack, Action, Reject, Shift, Nest, Close,
+    room, next, saved, resume, run
+
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, [], cond, false, length, refl, take,
+    true, ℕ, ◌-◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+from native.Bool use ltb-eq-true_iff
+from native.List use get_elem?, length-reverse
+from std.Bool use false≢true
+from std.List use reverse, reverse-append
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Layer : Frame → ℕ → Tokens → Tokens → Type 0
+Layer Root d xs ys = Value d xs ys
+Layer Done _ xs ys = xs ≡ ys
+Layer ArrayStart d xs ys = ArrayBody d xs ys
+Layer (ArrayItem n) d xs ys = Elements d n xs ys
+Layer (ArrayEnd n) d xs ys = ArrayTail d n xs ys
+Layer ObjectStart d xs ys = ObjectBody d xs ys
+Layer (ObjectKey n) d xs ys = Members d n xs ys
+Layer (Colon n) d xs ys = Binding d n xs ys
+Layer (Member n) d xs ys =
+    (mid : Tokens) × Value d xs mid × ObjectTail d n mid ys
+Layer (ObjectEnd n) d xs ys = ObjectTail d n xs ys
+
+-- Each layer hands exactly its unconsumed suffix to its parent.
+-- With no further layers, no tokens may remain.
+
+abbrev pub Chain : Stack → Tokens → Type 0
+Chain [] xs = xs ≡ []
+Chain (f ∷ fs) xs =
+    (ys : Tokens) × Layer f (length fs) xs ys × Chain fs ys
+
+-- Evidence available AFTER consuming one token.
+-- fs is the logical stack before the action, excluding the active frame.
+
+abbrev pub Effect : Stack → Tokens → Action → Type 0
+Effect _ _ Reject = ⊥
+Effect fs ts (Shift f) = Chain (f ∷ fs) ts
+Effect fs ts (Nest parent child) =
+    (suc (length fs) ≤ 64) × Chain (child ∷ parent ∷ fs) ts
+Effect fs ts Close = Chain fs ts
+
+abbrev pub Sound : Tokens → Type 0
+Sound ts =
+    (f : Frame) (s : Stack)
+    → run ts f s ≡ true
+    → Chain (f ∷ reverse s) ts
+
+-- Adapted from anthropics/rattle, examples/exprc/proofs/Lists.antt,
+-- last_of and popped. The vector contracts expose get_elem? and take.
+
+last_of :
+    (first : Frame) (rest : Stack) (x : Frame)
+    → get_elem? (first ∷ rest) (length rest) ≡ Some x
+    → first ∷ rest ≡ take (length rest) (first ∷ rest) ++ [ x ]
+last_of _ [] _ is = cc
+last_of first (f ∷ rest) x is =
+    ap (λ xs. first ∷ xs) (last_of f rest x is)
+
+popped :
+    (s kept : Stack) (x : Frame)
+    → get_elem? s (length s - 1) ≡ Some x
+    → kept ≡ take (length s - 1) s
+    → s ≡ kept ++ [ x ]
+popped [] _ _ is _ = absurd cc
+popped (first ∷ rest) kept x is keeps =
+    let same : suc (length rest) - 1 ≡ length rest = omega in
+    rw (keeps, same) (last_of first rest x (rw same at is))
+
+-- A successful close restores the exact final saved frame.
+
+close_sound :
+    (ts : Tokens) → Sound ts
+    → (s : Stack) (candidate : Option Frame)
+    → get_elem? s (length s - 1) ≡ candidate
+    → resume (λ f r. run ts f r) candidate (take (length s - 1) s) ≡ true
+    → Chain (reverse s) ts
+close_sound _ _ _ None _ e = absurd (false≢true e)
+close_sound ts ih s (Some f) is e =
+    let kept = take (length s - 1) s in
+    let order : reverse s ≡ f ∷ reverse kept =
+        ap reverse (popped s kept f is refl)
+          ∙ reverse-append kept [ f ] in
+    subst (λ fs. Chain fs ts) (sym order) (ih f kept e)
+
+-- Opening a container exposes the child, then its parent, then fs.
+
+nest_sound :
+    (ts : Tokens) → Sound ts
+    → (s : Stack) (p c : Frame) (ok : Bool)
+    → room s ≡ ok
+    → resume (λ f r. run ts f r)
+        (cond ok (Some c) None)
+        (cond ok (s ++ [ p ]) s) ≡ true
+    → Effect (reverse s) ts (Nest p c)
+nest_sound _ _ _ _ _ false _ e = absurd (false≢true e)
+nest_sound ts ih s p c true fits e =
+    let small = (ltb-eq-true_iff (length s) 64).0 fits in
+    let bound : suc (length (reverse s)) ≤ 64 =
+        omega only (small, length-reverse s) in
+    let order : reverse (s ++ [ p ]) ≡ p ∷ reverse s =
+        reverse-append s [ p ] in
+    (bound,
+     subst (λ fs. Chain (c ∷ fs) ts) order
+       (ih c (s ++ [ p ]) e))
+
+pub execute_sound :
+    (ts : Tokens) → Sound ts
+    → (s : Stack) (a : Action)
+    → resume (λ f r. run ts f r) (next a s) (saved a s) ≡ true
+    → Effect (reverse s) ts a
+execute_sound _ _ _ Reject e = false≢true e
+execute_sound ts ih s (Shift f) e = ih f s e
+execute_sound ts ih s (Nest p c) e =
+    nest_sound ts ih s p c (room s) refl e
+execute_sound ts ih s Close e =
+    close_sound ts ih s (get_elem? s (length s - 1)) refl e

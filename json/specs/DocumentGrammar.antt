@@ -1,0 +1,110 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Structural grammar over the validated lexical tape.
+-- Every production relates the input to its unconsumed suffix.
+-- d counts containing arrays and objects. n counts prior entries.
+-- The root has depth zero. Only an opening delimiter increases d.
+
+from Prim.Native.Nat use suc
+from Rattle.json.specs use Atom, Bytes
+from Rattle.json.specs.Tape use Mark, Text, Primitive, Token, Tokens
+from RattleGenerated.Prelude use [], ℕ, ◌+◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+mutual
+  pub data Value : ℕ → Tokens → Tokens → Type 0 where
+    primitive_value :
+        (d : ℕ) (t : Token) (ts : Tokens) (a : Atom)
+        → t.kind ≡ Primitive a
+        → Value d (t ∷ ts) ts
+
+    string_value :
+        (d : ℕ) (t : Token) (ts : Tokens) (raw : Bytes)
+        → t.kind ≡ Text raw
+        → Value d (t ∷ ts) ts
+
+    array_value :
+        (d : ℕ) (t : Token) (ts rest : Tokens)
+        → t.kind ≡ Mark 91
+        → suc d ≤ 64
+        → ArrayBody (suc d) ts rest
+        → Value d (t ∷ ts) rest
+
+    object_value :
+        (d : ℕ) (t : Token) (ts rest : Tokens)
+        → t.kind ≡ Mark 123
+        → suc d ≤ 64
+        → ObjectBody (suc d) ts rest
+        → Value d (t ∷ ts) rest
+
+  pub data ArrayBody : ℕ → Tokens → Tokens → Type 0 where
+    empty_array :
+        (d : ℕ) (t : Token) (ts : Tokens)
+        → t.kind ≡ Mark 93
+        → ArrayBody d (t ∷ ts) ts
+
+    array_entries :
+        (d : ℕ) (xs rest : Tokens)
+        → Elements d 0 xs rest
+        → ArrayBody d xs rest
+
+  pub data Elements : ℕ → ℕ → Tokens → Tokens → Type 0 where
+    element :
+        (d n : ℕ) (xs mid rest : Tokens)
+        → n + 1 ≤ 16384
+        → Value d xs mid
+        → ArrayTail d (n + 1) mid rest
+        → Elements d n xs rest
+
+  pub data ArrayTail : ℕ → ℕ → Tokens → Tokens → Type 0 where
+    end_array :
+        (d n : ℕ) (t : Token) (ts : Tokens)
+        → t.kind ≡ Mark 93
+        → ArrayTail d n (t ∷ ts) ts
+
+    more_elements :
+        (d n : ℕ) (t : Token) (ts rest : Tokens)
+        → t.kind ≡ Mark 44
+        → Elements d n ts rest
+        → ArrayTail d n (t ∷ ts) rest
+
+  pub data ObjectBody : ℕ → Tokens → Tokens → Type 0 where
+    empty_object :
+        (d : ℕ) (t : Token) (ts : Tokens)
+        → t.kind ≡ Mark 125
+        → ObjectBody d (t ∷ ts) ts
+
+    object_entries :
+        (d : ℕ) (xs rest : Tokens)
+        → Members d 0 xs rest
+        → ObjectBody d xs rest
+
+  pub data Members : ℕ → ℕ → Tokens → Tokens → Type 0 where
+    field :
+        (d n : ℕ) (t : Token) (raw : Bytes) (ts rest : Tokens)
+        → n + 1 ≤ 16384
+        → t.kind ≡ Text raw
+        → Binding d (n + 1) ts rest
+        → Members d n (t ∷ ts) rest
+
+  pub data Binding : ℕ → ℕ → Tokens → Tokens → Type 0 where
+    binding :
+        (d n : ℕ) (t : Token) (ts mid rest : Tokens)
+        → t.kind ≡ Mark 58
+        → Value d ts mid
+        → ObjectTail d n mid rest
+        → Binding d n (t ∷ ts) rest
+
+  pub data ObjectTail : ℕ → ℕ → Tokens → Tokens → Type 0 where
+    end_object :
+        (d n : ℕ) (t : Token) (ts : Tokens)
+        → t.kind ≡ Mark 125
+        → ObjectTail d n (t ∷ ts) ts
+
+    more_members :
+        (d n : ℕ) (t : Token) (ts rest : Tokens)
+        → t.kind ≡ Mark 44
+        → Members d n ts rest
+        → ObjectTail d n (t ∷ ts) rest
+
+abbrev pub Complete : Tokens → Type 0
+Complete xs = Value 0 xs []
