@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Bounded JSON lexical primitives.
+//!
+//! parse_atom recognizes a complete non-string JSON primitive,
+//! including its optional surrounding JSON whitespace.
+//!
+//! Number spellings are borrowed exactly. No numeric conversion
+//! or normalization takes place.
+//!
+//! Strings, objects and arrays belong to the document parser.
+
+#![targets("x86_64-linux")]
+
+mod scan;
+mod number;
+
+#[cfg(test)]
+mod tests;
+
+use std::marker::Model;
+
+/// A non-string JSON primitive.
+#[derive(Clone, Copy)]
+pub enum Atom<'a> {
+    Null,
+    Flag(bool),
+    Number(&'a [u8]),
+}
+
+impl<'a> Model for Atom<'a> {
+    ghost Value = { specs.Atom };
+    ghost Null = { specs.Null };
+    ghost Flag = { specs.Flag };
+    ghost Number = { λ raw. specs.Number raw.now };
+}
+
+/// Classify one untrimmed token spelling.
+#[total]
+fn classify(raw: &[u8]) -> Option<Atom<'_>>
+    ensures { result ≡ specs.classify raw.now }
+{
+    if scan::same(raw, b"null") {
+        return Some(Atom::Null);
+    }
+
+    if scan::same(raw, b"true") {
+        return Some(Atom::Flag(true));
+    }
+
+    if scan::same(raw, b"false") {
+        return Some(Atom::Flag(false));
+    }
+
+    if number::valid(raw) {
+        return Some(Atom::Number(raw));
+    }
+
+    None
+}
+
+/// The caller has already removed leading whitespace.
+#[total]
+fn finish(text: &[u8]) -> Option<Atom<'_>>
+    ensures { result ≡ specs.finish text.now }
+{
+    let n = scan::width(text);
+    let (raw, rest) = text.split_at(n);
+
+    if !scan::empty(scan::left(rest)) {
+        return None;
+    }
+
+    classify(raw)
+}
+
+/// Parse exactly one null, Boolean or number.
+///
+/// The complete input is limited to one MiB. A number spelling
+/// is limited to 1024 bytes. Whitespace outside a token is excluded
+/// from its spelling.
+#[total]
+pub fn parse_atom(input: &[u8]) -> Option<Atom<'_>>
+    ensures { result ≡ specs.parse_atom input.now }
+{
+    if input.len() > 1048576 {
+        return None;
+    }
+
+    finish(scan::left(input))
+}

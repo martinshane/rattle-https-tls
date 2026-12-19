@@ -1,0 +1,164 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Executable specification of bounded JSON non-string primitives.
+--
+-- AtomGrammar supplies an independent decomposition grammar and
+-- the soundness theorem for this entry point.
+
+pub mod AtomGrammar
+
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [],
+    cond, drop, eqb, false, leb, length, ltb,
+    not, take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌-◌, ◌∷◌
+
+from Rattle.core.specs.Text.Char use is_ascii_digit
+from Rattle.core.specs.Traits.Cmp use list_eq
+from text.TextBytes use bytes
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub max_input : ℕ
+max_input = 1048576
+
+abbrev pub max_number : ℕ
+max_number = 1024
+
+-- ---- Primitive values
+
+pub data Atom : Type 0 where
+  Null : Atom
+  Flag : Bool → Atom
+  Number : Bytes → Atom
+
+-- ---- Borrowed scans
+
+abbrev pub empty : Bytes → Bool
+empty [] = true
+empty (_ ∷ _) = false
+
+abbrev pub same : Bytes → Bytes → Bool
+same = list_eq eqb
+
+abbrev pub white : ℕ → Bool
+white b =
+    (eqb b 32 || eqb b 9)
+    || (eqb b 10 || eqb b 13)
+
+abbrev pub skip :
+    (ℕ → Bool) → Bytes → Bytes
+skip _ [] = []
+skip test (b ∷ rest) =
+    cond (test b) (skip test rest) (b ∷ rest)
+
+abbrev pub left : Bytes → Bytes
+left = skip white
+
+abbrev pub digits : Bytes → Bytes
+digits = skip is_ascii_digit
+
+abbrev pub interior : ℕ → Bool
+interior b =
+    not (white b || eqb b 44 || eqb b 93 || eqb b 125)
+
+abbrev pub tail : Bytes → Bytes
+tail = skip interior
+
+abbrev pub width : Bytes → ℕ
+width xs =
+    let n = length (tail xs) in
+    cond (ltb (length xs) n) 0 (length xs - n)
+
+-- ---- Signs and exponent markers
+
+abbrev pub negative : ℕ → Bool
+negative b = eqb b 45
+
+abbrev pub exp_sign : ℕ → Bool
+exp_sign b = eqb b 43 || eqb b 45
+
+abbrev pub marker : ℕ → Bool
+marker b = eqb b 101 || eqb b 69
+
+abbrev pub strip_one :
+    (ℕ → Bool) → Bytes → Bytes
+strip_one _ [] = []
+strip_one test (b ∷ rest) =
+    cond (test b) rest (b ∷ rest)
+
+abbrev pub without_minus : Bytes → Bytes
+without_minus = strip_one negative
+
+abbrev pub without_sign : Bytes → Bytes
+without_sign = strip_one exp_sign
+
+-- ---- RFC 8259 number syntax
+
+abbrev pub exponent_digits : Bytes → Bool
+exponent_digits [] = false
+exponent_digits (b ∷ rest) =
+    is_ascii_digit b && empty (digits rest)
+
+abbrev pub exponent : Bytes → Bool
+exponent [] = true
+exponent (b ∷ rest) =
+    marker b && exponent_digits (without_sign rest)
+
+abbrev pub fraction_digits : Bytes → Bool
+fraction_digits [] = false
+fraction_digits (b ∷ rest) =
+    is_ascii_digit b && exponent (digits rest)
+
+abbrev pub suffix : Bytes → Bool
+suffix [] = true
+suffix (b ∷ rest) =
+    cond (eqb b 46)
+      (fraction_digits rest)
+      (exponent (b ∷ rest))
+
+abbrev pub unsigned : Bytes → Bool
+unsigned [] = false
+unsigned (b ∷ rest) =
+    cond (eqb b 48)
+      (suffix rest)
+      (is_ascii_digit b && suffix (digits rest))
+
+abbrev pub number : Bytes → Bool
+number raw =
+    leb (length raw) max_number
+    && unsigned (without_minus raw)
+
+-- ---- Atom classification
+
+abbrev pub as_number : Bytes → Option Atom
+as_number raw =
+    cond (number raw) (Some (Number raw)) None
+
+abbrev pub named :
+    Bytes → Bytes → Atom → Option Atom → Option Atom
+named raw key value later =
+    cond (same raw key) (Some value) later
+
+abbrev pub classify : Bytes → Option Atom
+classify raw =
+    named raw (bytes "null") Null
+      (named raw (bytes "true") (Flag true)
+        (named raw (bytes "false") (Flag false)
+          (as_number raw)))
+
+-- ---- Complete primitive
+
+abbrev pub finish : Bytes → Option Atom
+finish text =
+    let n = width text in
+    let raw = take n text in
+    let rest = drop n text in
+    cond (empty (left rest)) (classify raw) None
+
+abbrev pub parse_atom : Bytes → Option Atom
+parse_atom input =
+    cond (leb (length input) max_input)
+      (finish (left input))
+      None

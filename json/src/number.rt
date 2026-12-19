@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! RFC 8259 number spellings.
+//!
+//! Recognition never converts the sign, mantissa or exponent
+//! to a machine integer or floating-point value.
+
+use crate::scan;
+
+/// A leading sign can only be a minus.
+#[total]
+fn negative(b: u8) -> bool
+    ensures { result ≡ specs.negative b }
+{
+    b == b'-'
+}
+
+/// An exponent can have either sign.
+#[total]
+fn exp_sign(b: u8) -> bool
+    ensures { result ≡ specs.exp_sign b }
+{
+    b == b'+' || b == b'-'
+}
+
+#[total]
+fn marker(b: u8) -> bool
+    ensures { result ≡ specs.marker b }
+{
+    b == b'e' || b == b'E'
+}
+
+#[total]
+fn without_minus(input: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.without_minus input.now }
+{
+    let Some((b, later)) = input.split_first() else {
+        return input;
+    };
+
+    if negative(*b) {
+        later
+    } else {
+        input
+    }
+}
+
+#[total]
+fn without_sign(input: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.without_sign input.now }
+{
+    let Some((b, later)) = input.split_first() else {
+        return input;
+    };
+
+    if exp_sign(*b) {
+        later
+    } else {
+        input
+    }
+}
+
+/// The exponent requires one or more digits and consumes the
+/// complete remaining spelling.
+#[total]
+fn exponent_digits(input: &[u8]) -> bool
+    ensures { result ≡ specs.exponent_digits input.now }
+{
+    let Some((b, rest)) = input.split_first() else {
+        return false;
+    };
+
+    b.is_ascii_digit() && scan::empty(scan::digits(rest))
+}
+
+/// An absent exponent is valid.
+#[total]
+fn exponent(input: &[u8]) -> bool
+    ensures { result ≡ specs.exponent input.now }
+{
+    let Some((b, rest)) = input.split_first() else {
+        return true;
+    };
+
+    marker(*b) && exponent_digits(without_sign(rest))
+}
+
+/// After a decimal point there must be at least one digit.
+#[total]
+fn fraction_digits(input: &[u8]) -> bool
+    ensures { result ≡ specs.fraction_digits input.now }
+{
+    let Some((b, rest)) = input.split_first() else {
+        return false;
+    };
+
+    b.is_ascii_digit() && exponent(scan::digits(rest))
+}
+
+/// Optional fraction followed by an optional exponent.
+#[total]
+fn suffix(input: &[u8]) -> bool
+    ensures { result ≡ specs.suffix input.now }
+{
+    let Some((b, rest)) = input.split_first() else {
+        return true;
+    };
+
+    if *b == b'.' {
+        fraction_digits(rest)
+    } else {
+        exponent(input)
+    }
+}
+
+/// A zero integer part consumes exactly one digit.
+/// The other branch requires a nonzero first decimal digit.
+#[total]
+fn unsigned(input: &[u8]) -> bool
+    ensures { result ≡ specs.unsigned input.now }
+{
+    let Some((b, rest)) = input.split_first() else {
+        return false;
+    };
+
+    if *b == b'0' {
+        return suffix(rest);
+    }
+
+    b.is_ascii_digit() && suffix(scan::digits(rest))
+}
+
+#[total]
+pub fn valid(input: &[u8]) -> bool
+    ensures { result ≡ specs.number input.now }
+{
+    if input.len() > 1024 {
+        return false;
+    }
+
+    unsigned(without_minus(input))
+}

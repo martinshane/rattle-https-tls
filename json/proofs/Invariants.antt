@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Adapted from response/proofs/Invariants.antt and
+-- martinshane/rattle-web http/proofs/Invariants.antt.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.json.crate.given use
+    scan-left-given,
+    scan-digits-given,
+    scan-tail-given
+
+from Rattle.json.specs use
+    left, digits, tail
+
+from RattleGenerated.Prelude use
+    length, ◌≡◌
+
+abbrev pub scan-left {𝓁} :
+    scan-left-given {𝓁, _}
+scan-left = record {
+  strip = λ now.
+      left now.args.input.now ≡ left now.rest.now;
+  strip-measure = λ now. length now.rest;
+}
+
+abbrev pub scan-digits {𝓁} :
+    scan-digits-given {𝓁, _}
+scan-digits = record {
+  strip = λ now.
+      digits now.args.input.now ≡ digits now.rest.now;
+  strip-measure = λ now. length now.rest;
+}
+
+abbrev pub scan-tail {𝓁} :
+    scan-tail-given {𝓁, _}
+scan-tail = record {
+  strip = λ now.
+      tail now.args.input.now ≡ tail now.rest.now;
+  strip-measure = λ now. length now.rest;
+}

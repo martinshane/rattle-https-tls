@@ -1,0 +1,607 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Independent grammar for the non-string primitive subset of RFC 8259.
+--
+-- The grammar describes the complete spelling. Its productions do not
+-- call the executable number recognizer or its scanners.
+--
+-- The proof relates those executable functions to the productions.
+
+from Rattle.json.specs use
+    Bytes, Atom, Null, Flag, Number,
+    empty, same, white, skip, left, digits, width,
+    negative, exp_sign, marker, strip_one,
+    without_minus, without_sign,
+    exponent_digits, exponent, fraction_digits,
+    suffix, unsigned, number,
+    as_number, named, classify, finish, parse_atom
+
+from Rattle.core.specs.Text.Char use is_ascii_digit
+from Rattle.core.specs.Lemmas.Traits.CmpLists use same_if_list_eq
+
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, [],
+    cond, drop, eqb, false, leb, length, refl,
+    take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌++◌, ◌∷◌,
+    ◌≡◌, ◌≢◌, ◌≤◌
+
+from native.Bool use
+    eqb-eq-true_iff, eqb-eq-false_iff, leb-eq-true_iff
+
+from native.List use take-append-drop
+from std.Bool use and-eq-true_iff, true≢false
+from std.List use append-nil
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none-ne-some, some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+from text.TextBytes use bytes
+
+-- ---- Declarative byte classes
+
+abbrev pub All :
+    (ℕ → Type 0) → Bytes → Type 0
+All _ [] = Unit {0}
+All p (b ∷ bs) = p b × All p bs
+
+abbrev pub Space : ℕ → Type 0
+Space b =
+    ((b ≡ 32) ⊎ (b ≡ 9))
+    ⊎ ((b ≡ 10) ⊎ (b ≡ 13))
+
+abbrev pub Digit : ℕ → Type 0
+Digit b = (48 ≤ b) × (b ≤ 57)
+
+abbrev pub Digits : Bytes → Type 0
+Digits [] = ⊥
+Digits (b ∷ bs) = Digit b × All Digit bs
+
+abbrev pub Minus : ℕ → Type 0
+Minus b = b ≡ 45
+
+abbrev pub Sign : ℕ → Type 0
+Sign b = (b ≡ 43) ⊎ (b ≡ 45)
+
+abbrev pub Marker : ℕ → Type 0
+Marker b = (b ≡ 101) ⊎ (b ≡ 69)
+
+-- An optional byte is either absent or exactly one allowed byte.
+
+abbrev pub Optional :
+    (ℕ → Type 0) → Bytes → Type 0
+Optional p xs =
+    (xs ≡ [])
+    ⊎ ((b : ℕ) × p b × (xs ≡ [ b ]))
+
+-- ---- Number productions
+
+pub data Exponent : Bytes → Type 0 where
+  no_exp : Exponent []
+
+  with_exp :
+      (e : ℕ) (sign ds : Bytes)
+      → Marker e
+      → Optional Sign sign
+      → Digits ds
+      → Exponent (e ∷ (sign ++ ds))
+
+-- The suffix begins immediately after the integer part.
+
+pub data Suffix : Bytes → Type 0 where
+  no_fraction :
+      (rest : Bytes)
+      → Exponent rest
+      → Suffix rest
+
+  with_fraction :
+      (ds rest : Bytes)
+      → Digits ds
+      → Exponent rest
+      → Suffix (46 ∷ (ds ++ rest))
+
+pub data Unsigned : Bytes → Type 0 where
+  zero_integer :
+      (rest : Bytes)
+      → Suffix rest
+      → Unsigned (48 ∷ rest)
+
+  nonzero_integer :
+      (b : ℕ) (ds rest : Bytes)
+      → 49 ≤ b
+      → b ≤ 57
+      → All Digit ds
+      → Suffix rest
+      → Unsigned (b ∷ (ds ++ rest))
+
+abbrev pub Numeric : Bytes → Type 0
+Numeric raw =
+    (front : Bytes)
+    × (body : Bytes)
+    × Optional Minus front
+    × Unsigned body
+    × (raw ≡ front ++ body)
+    × (length raw ≤ 1024)
+
+-- ---- Literal and complete-input grammar
+
+pub data Lexeme : Bytes → Atom → Type 0 where
+  null_text :
+      Lexeme (bytes "null") Null
+
+  true_text :
+      Lexeme (bytes "true") (Flag true)
+
+  false_text :
+      Lexeme (bytes "false") (Flag false)
+
+  number_text :
+      (raw : Bytes)
+      → Numeric raw
+      → Lexeme raw (Number raw)
+
+abbrev pub Accepts : Bytes → Atom → Type 0
+Accepts input value =
+    (before : Bytes)
+    × (raw : Bytes)
+    × (after : Bytes)
+    × All Space before
+    × Lexeme raw value
+    × All Space after
+    × (input ≡ before ++ (raw ++ after))
+    × (length input ≤ 1048576)
+
+-- ---- Boolean eliminations
+
+either_true :
+    {A B : Type 0}
+    → (x y : Bool)
+    → (x ≡ true → A)
+    → (y ≡ true → B)
+    → (x || y) ≡ true
+    → A ⊎ B
+either_true true _ first _ _ =
+    inl (first refl)
+either_true false _ _ second ok =
+    inr (second ok)
+
+gate :
+    {A : Type 0}
+    → (test : Bool) (candidate : Option A) (answer : A)
+    → cond test candidate None ≡ Some answer
+    → (test ≡ true) × (candidate ≡ Some answer)
+gate true _ _ e = (refl, e)
+gate false _ answer e =
+    absurd (none-ne-some answer e)
+
+empty_sound :
+    (xs : Bytes)
+    → empty xs ≡ true
+    → xs ≡ []
+empty_sound [] _ = refl
+empty_sound (_ ∷ _) e =
+    absurd (true≢false (sym e))
+
+-- ---- Byte-class soundness
+
+space_sound :
+    (b : ℕ)
+    → white b ≡ true
+    → Space b
+space_sound b ok =
+    either_true
+      (eqb b 32 || eqb b 9)
+      (eqb b 10 || eqb b 13)
+      (either_true
+        (eqb b 32) (eqb b 9)
+        (eqb-eq-true_iff b 32).0
+        (eqb-eq-true_iff b 9).0)
+      (either_true
+        (eqb b 10) (eqb b 13)
+        (eqb-eq-true_iff b 10).0
+        (eqb-eq-true_iff b 13).0)
+      ok
+
+digit_sound :
+    (b : ℕ)
+    → is_ascii_digit b ≡ true
+    → Digit b
+digit_sound b ok =
+    let bounds =
+        (and-eq-true_iff
+          (leb 48 b) (leb b 57)).0 ok in
+    ((leb-eq-true_iff 48 b).0 bounds.0,
+     (leb-eq-true_iff b 57).0 bounds.1)
+
+-- The grammar allows only a minus at the beginning of a number.
+-- The coordinated leading-plus mutation exercises this lemma.
+
+pub negative_sound :
+    (b : ℕ)
+    → negative b ≡ true
+    → Minus b
+negative_sound b ok =
+    (eqb-eq-true_iff b 45).0 ok
+
+sign_sound :
+    (b : ℕ)
+    → exp_sign b ≡ true
+    → Sign b
+sign_sound b ok =
+    either_true
+      (eqb b 43) (eqb b 45)
+      (eqb-eq-true_iff b 43).0
+      (eqb-eq-true_iff b 45).0
+      ok
+
+marker_sound :
+    (b : ℕ)
+    → marker b ≡ true
+    → Marker b
+marker_sound b ok =
+    either_true
+      (eqb b 101) (eqb b 69)
+      (eqb-eq-true_iff b 101).0
+      (eqb-eq-true_iff b 69).0
+      ok
+
+-- ---- A scanned prefix consists entirely of allowed bytes.
+
+abbrev Scanned :
+    (ℕ → Type 0) → Bytes → Bytes → Type 0
+Scanned p input rest =
+    (front : Bytes)
+    × All p front
+    × (input ≡ front ++ rest)
+
+skip_step :
+    (p : ℕ → Type 0)
+    (test : ℕ → Bool)
+    → ((b : ℕ) → test b ≡ true → p b)
+    → (b : ℕ) (bs later : Bytes)
+    → Scanned p bs later
+    → (hit : Bool)
+    → test b ≡ hit
+    → Scanned p (b ∷ bs)
+        (cond hit later (b ∷ bs))
+skip_step p test good b bs later ih true e =
+    (b ∷ ih.0,
+     (good b e, ih.1),
+     ap (λ xs. b ∷ xs) ih.2)
+skip_step _ _ _ _ _ _ _ false _ =
+    ([], tt, refl)
+
+skip_sound :
+    (p : ℕ → Type 0)
+    (test : ℕ → Bool)
+    → ((b : ℕ) → test b ≡ true → p b)
+    → (xs : Bytes)
+    → Scanned p xs (skip test xs)
+skip_sound _ _ _ [] = ([], tt, refl)
+skip_sound p test good (b ∷ bs) =
+    skip_step p test good b bs (skip test bs)
+      (skip_sound p test good bs)
+      (test b) refl
+
+all_consumed :
+    (p : ℕ → Type 0)
+    (test : ℕ → Bool)
+    → ((b : ℕ) → test b ≡ true → p b)
+    → (xs : Bytes)
+    → empty (skip test xs) ≡ true
+    → All p xs
+all_consumed p test good xs ok =
+    let part = skip_sound p test good xs in
+    let ended = empty_sound (skip test xs) ok in
+    let exact : xs ≡ part.0 =
+        part.2
+          ∙ ap (λ rest. part.0 ++ rest) ended
+          ∙ append-nil part.0 in
+    subst (All p) (sym exact) part.1
+
+-- ---- A single optional sign
+
+abbrev Stripped :
+    (ℕ → Type 0) → Bytes → Bytes → Type 0
+Stripped p input rest =
+    (front : Bytes)
+    × Optional p front
+    × (input ≡ front ++ rest)
+
+strip_step :
+    (p : ℕ → Type 0)
+    (test : ℕ → Bool)
+    → ((b : ℕ) → test b ≡ true → p b)
+    → (b : ℕ) (bs : Bytes)
+    → (hit : Bool)
+    → test b ≡ hit
+    → Stripped p (b ∷ bs)
+        (cond hit bs (b ∷ bs))
+strip_step p test good b _ true e =
+    ([ b ], inr (b, good b e, refl), refl)
+strip_step _ _ _ _ _ false _ =
+    ([], inl refl, refl)
+
+strip_sound :
+    (p : ℕ → Type 0)
+    (test : ℕ → Bool)
+    → ((b : ℕ) → test b ≡ true → p b)
+    → (xs : Bytes)
+    → Stripped p xs (strip_one test xs)
+strip_sound _ _ _ [] =
+    ([], inl refl, refl)
+strip_sound p test good (b ∷ bs) =
+    strip_step p test good b bs (test b) refl
+
+-- ---- Exponent
+
+exponent_digits_sound :
+    (xs : Bytes)
+    → exponent_digits xs ≡ true
+    → Digits xs
+exponent_digits_sound [] e =
+    absurd (true≢false (sym e))
+exponent_digits_sound (b ∷ bs) ok =
+    let checks =
+        (and-eq-true_iff
+          (is_ascii_digit b)
+          (empty (digits bs))).0 ok in
+    (digit_sound b checks.0,
+     all_consumed Digit is_ascii_digit digit_sound
+       bs checks.1)
+
+pub exponent_sound :
+    (xs : Bytes)
+    → exponent xs ≡ true
+    → Exponent xs
+exponent_sound [] _ = no_exp
+exponent_sound (b ∷ bs) ok =
+    let checks =
+        (and-eq-true_iff
+          (marker b)
+          (exponent_digits (without_sign bs))).0 ok in
+    let part =
+        strip_sound Sign exp_sign sign_sound bs in
+    let ds = without_sign bs in
+    let built :
+        Exponent (b ∷ (part.0 ++ ds)) =
+        with_exp b part.0 ds
+          (marker_sound b checks.0)
+          part.1
+          (exponent_digits_sound ds checks.1) in
+    subst Exponent
+      (ap (λ xs. b ∷ xs) (sym part.2))
+      built
+
+-- ---- Fraction
+
+abbrev Fraction :
+    Bytes → Type 0
+Fraction input =
+    (ds : Bytes)
+    × (rest : Bytes)
+    × Digits ds
+    × Exponent rest
+    × (input ≡ ds ++ rest)
+
+fraction_sound :
+    (xs : Bytes)
+    → fraction_digits xs ≡ true
+    → Fraction xs
+fraction_sound [] e =
+    absurd (true≢false (sym e))
+fraction_sound (b ∷ bs) ok =
+    let checks =
+        (and-eq-true_iff
+          (is_ascii_digit b)
+          (exponent (digits bs))).0 ok in
+    let part =
+        skip_sound Digit is_ascii_digit digit_sound bs in
+    (b ∷ part.0,
+     digits bs,
+     (digit_sound b checks.0, part.1),
+     exponent_sound (digits bs) checks.1,
+     ap (λ xs. b ∷ xs) part.2)
+
+suffix_step :
+    (b : ℕ) (bs : Bytes)
+    (point : Bool)
+    → eqb b 46 ≡ point
+    → cond point
+        (fraction_digits bs)
+        (exponent (b ∷ bs)) ≡ true
+    → Suffix (b ∷ bs)
+suffix_step b bs true e ok =
+    let part = fraction_sound bs ok in
+    let dot = (eqb-eq-true_iff b 46).0 e in
+    let exact :
+        (b ∷ bs) ≡ (46 ∷ (part.0 ++ part.1)) =
+        ap (λ x. x ∷ bs) dot
+          ∙ ap (λ xs. 46 ∷ xs) part.4 in
+    subst Suffix (sym exact)
+      (with_fraction part.0 part.1 part.2 part.3)
+suffix_step b bs false _ ok =
+    no_fraction (b ∷ bs)
+      (exponent_sound (b ∷ bs) ok)
+
+pub suffix_sound :
+    (xs : Bytes)
+    → suffix xs ≡ true
+    → Suffix xs
+suffix_sound [] _ = no_fraction [] no_exp
+suffix_sound (b ∷ bs) ok =
+    suffix_step b bs (eqb b 46) refl ok
+
+-- ---- Integer part
+
+unsigned_step :
+    (b : ℕ) (bs : Bytes)
+    (zero : Bool)
+    → eqb b 48 ≡ zero
+    → cond zero
+        (suffix bs)
+        (is_ascii_digit b && suffix (digits bs)) ≡ true
+    → Unsigned (b ∷ bs)
+unsigned_step b bs true e ok =
+    let hit = (eqb-eq-true_iff b 48).0 e in
+    subst Unsigned
+      (ap (λ x. x ∷ bs) (sym hit))
+      (zero_integer bs (suffix_sound bs ok))
+unsigned_step b bs false e ok =
+    let checks =
+        (and-eq-true_iff
+          (is_ascii_digit b)
+          (suffix (digits bs))).0 ok in
+    let bounds = digit_sound b checks.0 in
+    let different : b ≢ 48 =
+        (eqb-eq-false_iff b 48).0 e in
+    let low : 49 ≤ b =
+        omega only (bounds.0, different) in
+    let part =
+        skip_sound Digit is_ascii_digit digit_sound bs in
+    let built :
+        Unsigned (b ∷ (part.0 ++ digits bs)) =
+        nonzero_integer b part.0 (digits bs)
+          low bounds.1 part.1
+          (suffix_sound (digits bs) checks.1) in
+    subst Unsigned
+      (ap (λ xs. b ∷ xs) (sym part.2))
+      built
+
+pub unsigned_sound :
+    (xs : Bytes)
+    → unsigned xs ≡ true
+    → Unsigned xs
+unsigned_sound [] e =
+    absurd (true≢false (sym e))
+unsigned_sound (b ∷ bs) ok =
+    unsigned_step b bs (eqb b 48) refl ok
+
+-- ---- Complete bounded number
+
+pub number_sound :
+    (raw : Bytes)
+    → number raw ≡ true
+    → Numeric raw
+number_sound raw ok =
+    let checks =
+        (and-eq-true_iff
+          (leb (length raw) 1024)
+          (unsigned (without_minus raw))).0 ok in
+    let part =
+        strip_sound Minus negative negative_sound raw in
+    (part.0,
+     without_minus raw,
+     part.1,
+     unsigned_sound (without_minus raw) checks.1,
+     part.2,
+     (leb-eq-true_iff (length raw) 1024).0 checks.0)
+
+-- ---- Classification of literal spellings
+
+same_sound :
+    (xs ys : Bytes)
+    → same xs ys ≡ true
+    → xs ≡ ys
+same_sound xs ys ok =
+    same_if_list_eq eqb xs ys ok
+      (λ x y. (eqb-eq-true_iff x y).0)
+
+named_step :
+    (raw key : Bytes)
+    (value : Atom)
+    (later : Option Atom)
+    (answer : Atom)
+    → Lexeme key value
+    → (later ≡ Some answer → Lexeme raw answer)
+    → (hit : Bool)
+    → same raw key ≡ hit
+    → cond hit (Some value) later ≡ Some answer
+    → Lexeme raw answer
+named_step raw key value _ answer spelling _ true same_key e =
+    let raw_value =
+        subst (λ xs. Lexeme xs value)
+          (sym (same_sound raw key same_key))
+          spelling in
+    subst (Lexeme raw)
+      (some-injective value answer e)
+      raw_value
+named_step _ _ _ _ _ _ next false _ e =
+    next e
+
+named_sound :
+    (raw key : Bytes)
+    (value : Atom)
+    (later : Option Atom)
+    (answer : Atom)
+    → Lexeme key value
+    → (later ≡ Some answer → Lexeme raw answer)
+    → named raw key value later ≡ Some answer
+    → Lexeme raw answer
+named_sound raw key value later answer spelling next e =
+    named_step raw key value later answer
+      spelling next (same raw key) refl e
+
+as_number_sound :
+    (raw : Bytes) (answer : Atom)
+    → as_number raw ≡ Some answer
+    → Lexeme raw answer
+as_number_sound raw answer e =
+    let hit =
+        gate (number raw) (Some (Number raw)) answer e in
+    subst (Lexeme raw)
+      (some-injective (Number raw) answer hit.1)
+      (number_text raw (number_sound raw hit.0))
+
+pub classify_sound :
+    (raw : Bytes) (answer : Atom)
+    → classify raw ≡ Some answer
+    → Lexeme raw answer
+classify_sound raw answer e =
+    let numeric = as_number raw in
+    let last =
+        named raw (bytes "false") (Flag false) numeric in
+    let middle =
+        named raw (bytes "true") (Flag true) last in
+    named_sound raw (bytes "null") Null middle answer
+      null_text
+      (named_sound raw (bytes "true") (Flag true) last answer
+        true_text
+        (named_sound raw (bytes "false") (Flag false)
+          numeric answer false_text
+          (as_number_sound raw answer)))
+      e
+
+-- ---- Complete-input soundness
+
+pub parse_atom_sound :
+    (input : Bytes) (answer : Atom)
+    → parse_atom input ≡ Some answer
+    → Accepts input answer
+parse_atom_sound input answer e =
+    let text = left input in
+    let n = width text in
+    let raw = take n text in
+    let rest = drop n text in
+    let first =
+        gate (leb (length input) 1048576)
+          (finish text) answer e in
+    let last =
+        gate (empty (left rest))
+          (classify raw) answer first.1 in
+    let leading =
+        skip_sound Space white space_sound input in
+    let trailing =
+        all_consumed Space white space_sound rest last.0 in
+    let exact :
+        input ≡ leading.0 ++ (raw ++ rest) =
+        leading.2
+          ∙ ap (λ xs. leading.0 ++ xs)
+              (sym (take-append-drop n text)) in
+    (leading.0,
+     raw,
+     rest,
+     leading.1,
+     classify_sound raw answer last.1,
+     trailing,
+     exact,
+     (leb-eq-true_iff (length input) 1048576).0 first.0)

@@ -1,0 +1,107 @@
+[
+  [
+    "J01",
+    [
+      [
+        "json/src/lib.rt",
+        "input.len() > 1048576",
+        "input.len() > 1048577"
+      ]
+    ]
+  ],
+  [
+    "J02",
+    [
+      [
+        "json/src/number.rt",
+        "input.len() > 1024",
+        "input.len() > 1025"
+      ]
+    ]
+  ],
+  [
+    "J03",
+    [
+      [
+        "json/src/scan.rt",
+        "b == b'\\n' || b == b'\\r'",
+        "b == b'\\n' || b == b'\\r' || b == 12"
+      ]
+    ]
+  ],
+  [
+    "J04",
+    [
+      [
+        "json/src/lib.rt",
+        "return Some(Atom::Flag(false));",
+        "return Some(Atom::Flag(true));"
+      ]
+    ]
+  ],
+  [
+    "J05",
+    [
+      [
+        "json/src/number.rt",
+        "return suffix(rest);",
+        "return suffix(scan::digits(rest));"
+      ]
+    ]
+  ],
+  [
+    "J06",
+    [
+      [
+        "json/src/number.rt",
+        "b.is_ascii_digit() && exponent(scan::digits(rest))",
+        "exponent(scan::digits(rest))"
+      ]
+    ]
+  ],
+  [
+    "J07",
+    [
+      [
+        "json/src/number.rt",
+        "b == b'e' || b == b'E'",
+        "b == b'e'"
+      ]
+    ]
+  ],
+  [
+    "J08",
+    [
+      [
+        "json/src/number.rt",
+        "b.is_ascii_digit() && scan::empty(scan::digits(rest))",
+        "b.is_ascii_digit()"
+      ]
+    ]
+  ],
+  [
+    "J09",
+    [
+      [
+        "json/src/lib.rt",
+        "if !scan::empty(scan::left(rest)) {",
+        "if !scan::empty(scan::left(rest)) && false {"
+      ]
+    ]
+  ],
+  [
+    "J10",
+    [
+      [
+        "json/src/number.rt",
+        "    b == b'-'\n}",
+        "    b == b'-' || b == b'+'\n}"
+      ],
+      [
+        "json/specs/Lib.antt",
+        "negative b = eqb b 45",
+        "negative b = eqb b 45 || eqb b 43"
+      ]
+    ]
+  ]
+]

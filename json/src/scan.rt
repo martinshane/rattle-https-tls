@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Borrowed lexical scans.
+//!
+//! The suffix loops follow response/src/fields.rt, originally
+//! adapted from martinshane/rattle-web http/src/fields.rt.
+//! Slice equality follows response/src/scan.rt.
+
+#[total]
+pub fn empty(input: &[u8]) -> bool
+    ensures { result ≡ specs.empty input.now }
+{
+    input.is_empty()
+}
+
+#[total]
+pub fn same(left: &[u8], right: &[u8]) -> bool
+    ensures { result ≡ specs.same left.now right.now }
+{
+    left == right
+}
+
+/// JSON whitespace is a four-byte set.
+#[total]
+fn white(b: u8) -> bool
+    ensures { result ≡ specs.white b }
+{
+    (b == b' ' || b == b'\t') || (b == b'\n' || b == b'\r')
+}
+
+/// Return the suffix following all leading whitespace.
+#[total]
+pub fn left(input: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.left input.now }
+{
+    let mut rest = input;
+
+    'strip: loop {
+        let Some((b, later)) = rest.split_first() else {
+            return rest;
+        };
+
+        if !white(*b) {
+            return rest;
+        }
+
+        rest = later;
+    }
+}
+
+/// Return the suffix following zero or more decimal digits.
+#[total]
+pub fn digits(input: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.digits input.now }
+{
+    let mut rest = input;
+
+    'strip: loop {
+        let Some((b, later)) = rest.split_first() else {
+            return rest;
+        };
+
+        if !b.is_ascii_digit() {
+            return rest;
+        }
+
+        rest = later;
+    }
+}
+
+/// An unquoted primitive value can end at whitespace, a comma,
+/// an array terminator, an object terminator or the end of input.
+///
+/// All remaining bytes belong to the candidate spelling and will
+/// be checked by the literal or number recognizer.
+#[total]
+fn interior(b: u8) -> bool
+    ensures { result ≡ specs.interior b }
+{
+    !(white(b) || b == b',' || b == b']' || b == b'}')
+}
+
+#[total]
+fn tail(input: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.tail input.now }
+{
+    let mut rest = input;
+
+    'strip: loop {
+        let Some((b, later)) = rest.split_first() else {
+            return rest;
+        };
+
+        if !interior(*b) {
+            return rest;
+        }
+
+        rest = later;
+    }
+}
+
+/// Length of the candidate spelling at the start of input.
+///
+/// The defensive branch also establishes a safe split point
+/// independently of the suffix-length property.
+#[total]
+pub fn width(input: &[u8]) -> usize
+    ensures exact { result ≡ specs.width input.now }
+    ensures fits { result ≤ length input.now }
+{
+    let n = tail(input).len();
+
+    if n > input.len() {
+        return 0;
+    }
+
+    input.len() - n
+}

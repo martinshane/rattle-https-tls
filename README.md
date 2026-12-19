@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser and the demo programs are not done yet. Rattle itself is an unaudited research preview.
+> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: a first piece that recognizes `null`, `true`, `false` and numbers is proven, while strings, arrays and objects are not written yet. The demo programs are not done yet. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -29,7 +29,7 @@ The current scope assumes caller-supplied serialized JSON. JSON encoding and str
 | URL parsing (`https://` only, DNS hostnames, port, path, query) | **Proven** in Rattle, FFI-free (`url/`) |
 | GET and POST request construction (validated headers, bounded POST bodies) | **Proven** in Rattle, FFI-free (`request/`) |
 | HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | **Proven** in Rattle, FFI-free (`response/`) |
-| JSON parsing | Planned: proven in Rattle |
+| JSON parsing | **In progress:** non-string values (`null`, `true`, `false`, numbers) proven in Rattle, FFI-free (`json/`); strings, arrays and objects planned |
 | TLS 1.2, certificate and hostname validation | Trusted BearSSL 0.6 (sha256-pinned) and configuration; runtime-tested, not proven |
 | Socket I/O and TLS integration | Trusted C wrapper (`tls/c/`), one named axiom; runtime-tested, not proven |
 
@@ -199,6 +199,53 @@ What the compiler checked (same revision and flags):
 The scanner is adapted from the proven HTTP head parser in
 [rattle-web](https://github.com/martinshane/rattle-web).
 
+### `json`: first piece, non-string values only
+
+`json::parse_atom(&[u8])` accepts an input that holds exactly one JSON
+`null`, `true`, `false` or number, optionally surrounded by the four JSON
+whitespace bytes (space, tab, LF, CR), and returns `Option<Atom>`. A number
+is returned as the exact bytes it was written with; nothing is converted to
+a float or integer. Strings, arrays and objects are **not** handled yet:
+for them `parse_atom` returns `None`, which only means "outside this entry
+point". The full document parser (`json::parse`) is the next part of this
+milestone.
+
+Limits in this piece: the whole input is at most 1 MiB and a number's
+spelling at most 1,024 bytes. A byte-order mark, a leading `+`, leading
+zeros (`01`), `1.`, `.5`, `NaN` and `Infinity` are rejected, following
+[RFC 8259](https://www.rfc-editor.org/rfc/rfc8259.html) §6.
+
+What the compiler checked (upstream `3237c149`, `--config=recheck`, which
+sets `checked=off`):
+
+- **Exact result.** `parse_atom` and every helper return exactly what the
+  executable specification ([`json/specs/Lib.antt`](json/specs/Lib.antt))
+  returns. `bazel build //json:json` passes.
+- **Independent grammar theorem** (`json/specs/AtomGrammar.antt`,
+  `parse_atom_sound`): whenever `parse_atom` accepts an input, that input is
+  exactly whitespace, then a spelling derivable from a separately written
+  grammar (minus sign, integer part, optional fraction, optional exponent,
+  or one of the three literals) that matches the returned value, then
+  whitespace, and it is at most 1 MiB. The grammar does not call the
+  parser's own scanners. This is soundness only: that every grammatical
+  input is accepted is stated by the executable specification, not by a
+  second theorem.
+- **Tests and mutations.** All 5 test functions passed
+  (`bazel test //json:json_test`). Ten deliberate changes (J01–J10, see
+  [MUTATIONS.md](MUTATIONS.md)) were each rejected by a named proof goal.
+  J10 changes code and specification together (allowing a leading `+`);
+  only the independent grammar catches it.
+- **Fixtures.** [`tests/fixtures/json_cases.py`](tests/fixtures/json_cases.py)
+  checks 69 literal cases, 21 boundary and policy checks and 28 files from
+  [JSONTestSuite](https://github.com/nst/JSONTestSuite) at commit `1ef36fa`
+  (MIT, license copied in `tests/fixtures/`). Each file is stored as
+  hex with its SHA-256 and was compared against the upstream archive.
+  Only 9 of those files are whole non-string documents that the Rattle
+  parser itself is tested on; 15 are one-element arrays whose inner value
+  is tested, and 4 (BOM and string cases) wait for the document parser.
+  The Python script checks the expected answers; it does not run the Rattle
+  code.
+
 ### `tls`: HTTPS transport (trusted C, conditional verdict)
 
 `tls::fetch(&Url, request, buffer)` sends request bytes to the URL's
@@ -291,9 +338,12 @@ run. The chunked decoder's new chunk-grammar proof needed three small
 fixes from the first compiler run (two tuple `let`s needed type
 annotations and one empty list needed an explicit type); nothing in the
 contracts changed. The C-side break described above was added by Claude to show
-the limit of the proofs.
+the limit of the proofs. The first JSON piece (number grammar, scanners and the
+independent grammar theorem) compiled, proved and passed its tests on
+the first compiler run with no changes to Codex's files, and its ten
+planned mutations were all rejected at the goals Codex predicted.
 
-Run `python3 -B tests/fixtures/urls.py`, `requests.py` and `responses.py`
+Run `python3 -B tests/fixtures/urls.py`, `requests.py`, `responses.py` and `json_cases.py`
 to check the expected answers.
 Those commands do not execute the Rattle code. The Rattle test target
 and proof builds above check the implementation.
@@ -307,7 +357,8 @@ and proof builds above check the implementation.
    Content-Length and chunked response framing. Support GET and POST with
    validated caller-supplied headers and bounded POST bodies. Reject header
    injection and caller overrides of Host, Content-Length and Transfer-Encoding.
-4. Specify and prove a bounded JSON parser.
+4. Specify and prove a bounded JSON parser. *(in progress: non-string values done;
+   strings, arrays, objects and key lookup next)*
 5. Demonstrate a public API request and automate independent proof checks.
    *(CI started: [GitHub Actions](.github/workflows/check.yml) rechecks the
    FFI-free crates from source with the public toolchain image on a free

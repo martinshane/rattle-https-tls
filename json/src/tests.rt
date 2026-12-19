@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! JSON atom fixtures.
+//!
+//! The first group includes complete JSONTestSuite inputs and
+//! explicitly projected primitive spellings from single-element
+//! array fixtures. The manifest retains the original file bytes.
+//!
+//! JSONTestSuite Copyright (c) 2016 Nicolas Seriot.
+//! See tests/fixtures/JSONTestSuite.LICENSE.
+
+use crate::{Atom, parse_atom};
+
+fn boolean(raw: &[u8], expected: bool) {
+    match parse_atom(raw).unwrap() {
+        Atom::Flag(value) => assert!(value == expected),
+        _ => assert!(false),
+    }
+}
+
+fn null_value(raw: &[u8]) {
+    assert!(matches!(parse_atom(raw), Some(Atom::Null)));
+}
+
+fn number(raw: &[u8], expected: &[u8]) {
+    match parse_atom(raw).unwrap() {
+        Atom::Number(spelling) => assert!(spelling == expected),
+        _ => assert!(false),
+    }
+}
+
+fn bad(raw: &[u8]) {
+    assert!(parse_atom(raw).is_none());
+}
+
+#[test]
+fn literal_catalog() {
+    // BEGIN JSON ATOM CATALOG
+
+    // Complete JSONTestSuite primitive and invalid inputs.
+    boolean(b"false", false);
+    number(b"42", b"42");
+    number(b"-0.1", b"-0.1");
+    null_value(b"null");
+    boolean(b"true", true);
+    bad(b" ");
+    bad(b"2@");
+    bad(b"");
+    bad(b"\xef\xbb\xbf");
+
+    // Primitive spellings projected from one-element arrays.
+    number(b"0e+1", b"0e+1");
+    number(b"1E-2", b"1E-2");
+    number(b"123.456e78", b"123.456e78");
+    number(b"-0", b"-0");
+    number(b" 4", b"4");
+    bad(b"+1");
+    bad(b"-01");
+    bad(b"0e+");
+    bad(b"1.");
+    bad(b"NaN");
+    bad(b"Infinity");
+    bad(b"nul");
+    number(b"123123e100000", b"123123e100000");
+    number(b"123.456e-789", b"123.456e-789");
+    number(b"100000000000000000000", b"100000000000000000000");
+
+    // Additional successful spellings.
+    number(b"0", b"0");
+    number(b"  -0.00E+007\r\n", b"-0.00E+007");
+    number(b"12300", b"12300");
+    number(b"1e0", b"1e0");
+    number(b"-12.3e-4", b"-12.3e-4");
+    number(b"0.000001", b"0.000001");
+    number(b"9E999", b"9E999");
+    boolean(b"\ttrue \n\r", true);
+    boolean(b" false\t", false);
+    null_value(b"\r\nnull ");
+
+    // Whitespace, encoding and exact literal recognition.
+    bad(b"\r\n\t ");
+    bad(b"\x0btrue");
+    bad(b"true\x0c");
+    bad(b"\xc2\xa0null");
+    bad(b"\xef\xbb\xbftrue");
+    bad(b"\xff");
+    bad(b"True");
+    bad(b"FALSE");
+    bad(b"NULL");
+    bad(b"tr ue");
+    bad(b"true false");
+    bad(b"false,");
+    bad(b"null]");
+    bad(b"0}");
+    bad(b"1\x00");
+
+    // Invalid number spellings.
+    bad(b"00");
+    bad(b"01.2");
+    bad(b"-00");
+    bad(b"0x10");
+    bad(b"-");
+    bad(b"--1");
+    bad(b".5");
+    bad(b"-.5");
+    bad(b"1.e2");
+    bad(b"1.2.3");
+    bad(b"1e");
+    bad(b"1E-");
+    bad(b"1e+-3");
+    bad(b"1e1e1");
+    bad(b"1e 2");
+    bad(b"0 1");
+    bad(b"-Infinity");
+
+    // Outside the primitive entry point's domain.
+    bad(b"\"true\"");
+    bad(b"[]");
+    bad(b"{}");
+
+    // END JSON ATOM CATALOG
+}
+
+fn number_boundary(n: usize, accepted: bool) {
+    let mut input = Vec::new();
+
+    input.extend_with_copies(b'7', n);
+
+    if accepted {
+        number(input.as_slice(), input.as_slice());
+    } else {
+        bad(input.as_slice());
+    }
+}
+
+#[test]
+fn number_boundaries() {
+    number_boundary(1023, true);
+    number_boundary(1024, true);
+    number_boundary(1025, false);
+}
+
+#[test]
+fn complete_input_boundaries() {
+    let mut input = Vec::new();
+
+    input.extend_with_copies(b' ', 1048574);
+    input.push(b'0');
+
+    assert!(input.len() == 1048575);
+    number(input.as_slice(), b"0");
+
+    input.push(b' ');
+
+    assert!(input.len() == 1048576);
+    number(input.as_slice(), b"0");
+
+    input.push(b' ');
+
+    assert!(input.len() == 1048577);
+    bad(input.as_slice());
+}
+
+#[test]
+fn whitespace_does_not_count_as_number() {
+    let mut raw = Vec::new();
+    let mut expected = Vec::new();
+
+    expected.extend_with_copies(b'8', 1024);
+
+    raw.extend_with_copies(b'\t', 500);
+    raw.extend_from_bytes(expected.as_slice());
+    raw.extend_with_copies(b'\n', 500);
+
+    number(raw.as_slice(), expected.as_slice());
+}
+
+#[test]
+fn long_malformed_candidates() {
+    let mut raw = Vec::new();
+
+    raw.extend_with_copies(b'9', 1048576);
+
+    bad(raw.as_slice());
+
+    let mut spaces = Vec::new();
+
+    spaces.extend_with_copies(b' ', 1048576);
+
+    bad(spaces.as_slice());
+}

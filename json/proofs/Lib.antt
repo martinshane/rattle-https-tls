@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Adapted from response/proofs/Lib.antt and
+-- martinshane/rattle-web http/proofs/Lib.antt.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use is_nil
+from Rattle.core.specs.Lemmas.Traits.CmpLists use nat_eq_is_eqb
+from Rattle.core.specs.Traits.Cmp use list_eq
+
+from Rattle.json.crate.needs use
+    scan-same-returns-goal
+
+from Rattle.json.specs use
+    Bytes, empty
+
+from RattleGenerated.Prelude use
+    Bool, [], eqb, length, refl, ℕ,
+    ◌∷◌, ◌≡◌
+
+from std.Path use ap, ◌∙◌
+
+pub empty_eq :
+    (xs : Bytes)
+    → eqb (length xs) 0 ≡ empty xs
+empty_eq [] = refl
+empty_eq (_ ∷ _) = grind_qf
+
+pub ruleset default_tactic =
+    (auto, empty_eq, is_nil)
+
+pub scan-same-returns {𝓁} :
+    scan-same-returns-goal {𝓁}
+scan-same-returns it =
+    it.eq.ensures.value
+    ∙ ap (λ (f : ℕ → ℕ → Bool).
+        list_eq f it.args.left.now it.args.right.now)
+        nat_eq_is_eqb

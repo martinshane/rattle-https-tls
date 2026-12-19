@@ -331,3 +331,30 @@ Record actual exit statuses, the observation date, the source
 revision, the binary and anchor digests and any unexpected
 diagnostics. Keep runtime results separate from the count of
 proof-detected mutations.
+
+## JSON: non-string values (session 1)
+
+Run 2026-12-19 on an x86-64 RunPod CPU pod, upstream `3237c149`,
+`bazel build --config=recheck --jobs=12 //json:json`, applying the
+edits in `tests/mutations/json-atoms.json` one row at a time (each edit site matched exactly once; baseline restored and rebuilt
+green, rc 0, after the run). Each row failed at the goal named below.
+
+| ID | Change | Intended check | Result |
+|---|---|---|---|
+| J01 | Complete-input limit 1048576 → 1048577 | `parse_atom` exact result | Rejected: `parse_atom` goal `returns` (lib.rt line 90) |
+| J02 | Number spelling limit 1024 → 1025 | `number-valid` exact result | Rejected: `number-valid` goal `returns` (number.rt line 141) |
+| J03 | Admit form feed as whitespace | `scan-white` exact result | Rejected: `scan-white` goal `returns` (scan.rt line 28) |
+| J04 | Return `true` for the literal `false` | `classify` exact result | Rejected: `classify` goal `returns-then-same-3` (lib.rt line 52) |
+| J05 | Consume more integer digits after a leading zero | `number-unsigned` exact result | Rejected: `number-unsigned` goal `returns-then-b-eq48` (number.rt line 127) |
+| J06 | Skip the first fraction byte without checking it is a digit | `number-fraction_digits` exact result | Rejected: `number-fraction_digits` goal `returns` (number.rt line 97) |
+| J07 | Drop uppercase `E` as exponent marker | `number-marker` exact result | Rejected: `number-marker` goal `returns` (number.rt line 30) |
+| J08 | Ignore bytes after the first exponent digit | `number-exponent_digits` exact result | Rejected: `number-exponent_digits` goal `returns` (number.rt line 73) |
+| J09 | Accept unconsumed trailing input | `finish` exact result | Rejected: `finish` goal `returns` (lib.rt line 74) |
+| J10 | Coordinated: admit a leading `+` in both the code and the executable specification | Independent `negative_sound` lemma | Rejected: `json/specs/AtomGrammar.antt:223:30`, expected `eqb b 45 ≡ true`, got `negative b ≡ true` |
+
+J10 shows why the separate grammar exists: with code and executable
+specification changed the same way, every exact-result goal still
+holds, and only `AtomGrammar.antt` (where a sign before the integer
+part can only be a minus, RFC 8259 §6) fails. The tests also include
+the counterexample `+1`.
+
