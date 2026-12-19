@@ -7,7 +7,7 @@ foreign assumptions.
 
 The URL parser, request builder and HTTP response head/framing parser
 are FFI-free. Their library proofs have passed on upstream `3237c149`.
-Chunked body decoding is a separate development stage.
+Chunked body decoding was added to the response parser on the same day.
 
 The FFI smoke test exercises the external-module C linking path.
 On 2026-12-19 it compiled, linked and ran on x86-64 (upstream
@@ -429,6 +429,11 @@ PASS untrusted-root.badssl.com expected=13(untrusted) observed=13(untrusted)
 
 `https://valid.x1.test-certs.letsencrypt.org/` (Let's Encrypt's X1
 test host) also exited 0.
+
+After chunked decoding was added, the rebuilt consumer (SHA-256
+`0596a6ec0938556607621640eac85f25c611f2a10a5ee57f0977600fc84e140b`)
+gave the same five PASS lines at 2026-12-19 18:38 UTC, and its axiom
+inventory was unchanged.
 
 A deliberate change to the trusted C code shows the boundary: passing
 `NULL` instead of the host name to `br_ssl_client_reset` (which in

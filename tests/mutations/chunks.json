@@ -1,0 +1,57 @@
+[
+  [
+    "K01",
+    [
+      ["response/src/chunks.rt", "row.len() > 8", "row.len() > 9"]
+    ]
+  ],
+  [
+    "K02",
+    [
+      ["response/src/chunks.rt", "n = n * 16 + d;", "n = n * 15 + d;"]
+    ]
+  ],
+  [
+    "K03",
+    [
+      ["response/src/chunks.rt", "if !b.is_ascii_hexdigit() {", "if !b.is_ascii_digit() {"]
+    ]
+  ],
+  [
+    "K04",
+    [
+      ["response/src/chunks.rt", "scan::prefix(after, b\"\\r\\n\")", "scan::prefix(after, b\"\\n\\n\")"]
+    ]
+  ],
+  [
+    "K05",
+    [
+      ["response/src/chunks.rt", "after.split_at(2).1", "after.split_at(1).1"]
+    ]
+  ],
+  [
+    "K06",
+    [
+      ["response/src/chunks.rt", "count <= 1048576 - total", "count < 1048576 - total"]
+    ]
+  ],
+  [
+    "K07",
+    [
+      ["response/src/chunks.rt", "out.extend_from_bytes(part);", "out.extend_from_bytes(b\"\");"]
+    ]
+  ],
+  [
+    "K08",
+    [
+      ["response/src/chunks.rt", "walk(input, 4096)", "walk(input, 4095)"]
+    ]
+  ],
+  [
+    "K09",
+    [
+      ["response/src/chunks.rt", "scan::empty(rest)", "rest.len() == rest.len()"],
+      ["response/specs/Lib.antt", "terminal rest = empty rest", "terminal _ = true"]
+    ]
+  ]
+]

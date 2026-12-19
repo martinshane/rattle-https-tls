@@ -6,6 +6,7 @@
 //! tests/fixtures/responses.py.
 
 use crate::{Framing, Head, Response, parse, parse_closed, parse_head};
+use std::borrow::Cow;
 
 fn same_head(
     h: Head<'_>,
@@ -40,10 +41,12 @@ fn fixed(
 
     let r = parse(raw).unwrap();
     same_head(r.head, code, reason, headers);
-    assert!(r.body == body);
+    assert!(r.body.as_ref() == body);
+    assert!(matches!(r.body, Cow::Borrowed(_)));
 
     let closed = parse_closed(raw).unwrap();
-    assert!(closed.body == body);
+    assert!(closed.body.as_ref() == body);
+    assert!(matches!(closed.body, Cow::Borrowed(_)));
 }
 
 fn bare(
@@ -58,8 +61,13 @@ fn bare(
     assert!(matches!(h.framing, Framing::Absent));
     assert!(used == raw.len());
 
-    assert!(parse(raw).unwrap().body.is_empty());
-    assert!(parse_closed(raw).unwrap().body.is_empty());
+    let r = parse(raw).unwrap();
+    assert!(r.body.as_ref().is_empty());
+    assert!(matches!(r.body, Cow::Borrowed(_)));
+
+    let c = parse_closed(raw).unwrap();
+    assert!(c.body.as_ref().is_empty());
+    assert!(matches!(c.body, Cow::Borrowed(_)));
 }
 
 fn metadata(raw: &[u8]) {
@@ -67,9 +75,12 @@ fn metadata(raw: &[u8]) {
 
     assert!(r.head.status == 304);
     assert!(matches!(r.head.framing, Framing::Chunked));
-    assert!(r.body.is_empty());
+    assert!(r.body.as_ref().is_empty());
+    assert!(matches!(r.body, Cow::Borrowed(_)));
 
-    assert!(parse_closed(raw).unwrap().body.is_empty());
+    let c = parse_closed(raw).unwrap();
+    assert!(c.body.as_ref().is_empty());
+    assert!(matches!(c.body, Cow::Borrowed(_)));
 }
 
 fn closed(raw: &[u8], code: u16, body: &[u8]) {
@@ -86,7 +97,8 @@ fn closed(raw: &[u8], code: u16, body: &[u8]) {
     let r = parse_closed(raw).unwrap();
 
     assert!(r.head.status == code);
-    assert!(r.body == body);
+    assert!(r.body.as_ref() == body);
+    assert!(matches!(r.body, Cow::Borrowed(_)));
 }
 
 fn bad_head(raw: &[u8]) {
@@ -101,23 +113,34 @@ fn bad_body(raw: &[u8]) {
     assert!(parse_closed(raw).is_none());
 }
 
-fn recognized_chunk(raw: &[u8]) {
+fn recognized_chunk(raw: &[u8]) -> Head<'_> {
     let (h, used) = parse_head(raw).unwrap();
 
     assert!(matches!(h.framing, Framing::Chunked));
     assert!(used <= raw.len());
 
-    // Temporary policy until the decoder is proved.
-    assert!(parse(raw).is_none());
-    assert!(parse_closed(raw).is_none());
+    h
 }
 
-fn chunk(raw: &[u8], _future_payload: &[u8]) {
-    recognized_chunk(raw);
+fn chunk(raw: &[u8], expected: &[u8]) {
+    let h = recognized_chunk(raw);
+
+    let r = parse(raw).unwrap();
+    same_head(r.head, h.status, h.reason, h.headers);
+    assert!(matches!(r.head.framing, Framing::Chunked));
+    assert!(r.body.as_ref() == expected);
+    assert!(matches!(r.body, Cow::Owned(_)));
+
+    let c = parse_closed(raw).unwrap();
+    same_head(c.head, h.status, h.reason, h.headers);
+    assert!(c.body.as_ref() == expected);
+    assert!(matches!(c.body, Cow::Owned(_)));
 }
 
 fn bad_chunk(raw: &[u8]) {
-    recognized_chunk(raw);
+    let _h = recognized_chunk(raw);
+    assert!(parse(raw).is_none());
+    assert!(parse_closed(raw).is_none());
 }
 
 #[test]
@@ -198,6 +221,31 @@ fn literal_catalog() {
     bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;x=y\r\nx\r\n0\r\n\r\n");
     bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX: v\r\n\r\n");
     bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nx");
+    chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", b"");
+    chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nA\r\n0123456789\r\n0\r\n\r\n", b"0123456789");
+    chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\na\r\nabcdefghij\r\n0\r\n\r\n", b"abcdefghij");
+    chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n00000001\r\nx\r\n00000000\r\n\r\n", b"x");
+    chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n\x00\r\n\xff\r\n0\r\n\r\n", b"\x00\r\n\xff");
+    chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nA\r\n1\r\nB\r\n1\r\nC\r\n0\r\n\r\n", b"ABC");
+    chunk(b"HTTP/1.1 205 Reset\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", b"");
+    chunk(b"HTTP/1.1 103 Hints\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n0\r\n\r\n\r\n0\r\n\r\n", b"0\r\n\r\n");
+    bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+    bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\r\n\r\n");
+    bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+1\r\nx\r\n0\r\n\r\n");
+    bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0x1\r\nx\r\n0\r\n\r\n");
+    bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n 1\r\nx\r\n0\r\n\r\n");
+    bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\t\r\nx\r\n0\r\n\r\n");
+    bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-1\r\nx\r\n0\r\n\r\n");
+    bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n000000000\r\n\r\n");
+    bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n100001\r\n");
+    bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffff\r\n");
+    bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab0\r\n\r\n");
+    bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n");
+    bad_chunk(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n0\r\n\r\n");
+    bad_chunk(b"HTTP/1.1 205 Reset\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n");
+    bad_chunk(b"HTTP/1.1 304 Same\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n");
+    bad_head(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n");
+    bad_head(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n");
     // END RESPONSE CATALOG
 }
 
@@ -256,7 +304,7 @@ fn info_boundary(count: usize, accepted: bool) {
     if accepted {
         let r = parse(input.as_slice()).unwrap();
         assert!(r.head.status == 204);
-        assert!(r.body.is_empty());
+        assert!(r.body.as_ref().is_empty());
     } else {
         bad_head(input.as_slice());
     }
@@ -279,7 +327,8 @@ fn close_boundary(n: usize, accepted: bool) {
 
     if accepted {
         let r = parse_closed(input.as_slice()).unwrap();
-        assert!(r.body.len() == n);
+        assert!(r.body.as_ref().len() == n);
+        assert!(matches!(r.body, Cow::Borrowed(_)));
     } else {
         assert!(parse_closed(input.as_slice()).is_none());
     }
@@ -303,10 +352,12 @@ fn maximum_fixed_body() {
     input.extend_with_copies(b'x', 1048576);
 
     let r: Response<'_> = parse(input.as_slice()).unwrap();
+    let payload = r.body.as_ref();
 
-    assert!(r.body.len() == 1048576);
-    assert!(r.body[0] == b'x');
-    assert!(r.body[1048575] == b'x');
+    assert!(payload.len() == 1048576);
+    assert!(payload[0] == b'x');
+    assert!(payload[1048575] == b'x');
+    assert!(matches!(r.body, Cow::Borrowed(_)));
 }
 
 #[test]
@@ -320,7 +371,7 @@ fn long_zero_prefix() {
     let r = parse(input.as_slice()).unwrap();
     let expected: &[u8] = b"xyz";
 
-    assert!(r.body == expected);
+    assert!(r.body.as_ref() == expected);
 }
 
 #[test]
@@ -336,4 +387,95 @@ fn wire_cap() {
     input.push(b'x');
 
     assert!(parse_head(input.as_slice()).is_none());
+}
+
+// ---- Chunked boundaries
+
+fn chunk_start() -> Vec<u8> {
+    let mut input = Vec::new();
+
+    input.extend_from_bytes(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+    );
+
+    input
+}
+
+fn count_boundary(count: usize, accepted: bool) {
+    let mut input = chunk_start();
+
+    input.extend_repeating(b"1\r\nx\r\n", count);
+    input.extend_from_bytes(b"0\r\n\r\n");
+
+    if accepted {
+        let mut expected = Vec::new();
+        expected.extend_with_copies(b'x', count);
+
+        chunk(input.as_slice(), expected.as_slice());
+    } else {
+        bad_chunk(input.as_slice());
+    }
+}
+
+#[test]
+fn chunk_count_boundaries() {
+    count_boundary(4095, true);
+    count_boundary(4096, true);
+    count_boundary(4097, false);
+}
+
+fn single_boundary(size: &[u8], n: usize, accepted: bool) {
+    let mut input = chunk_start();
+
+    input.extend_from_bytes(size);
+    input.extend_from_bytes(b"\r\n");
+    input.extend_with_copies(b'x', n);
+    input.extend_from_bytes(b"\r\n0\r\n\r\n");
+
+    if accepted {
+        let mut expected = Vec::new();
+        expected.extend_with_copies(b'x', n);
+
+        chunk(input.as_slice(), expected.as_slice());
+    } else {
+        bad_chunk(input.as_slice());
+    }
+}
+
+#[test]
+fn single_chunk_boundaries() {
+    single_boundary(b"fffff", 1048575, true);
+    single_boundary(b"100000", 1048576, true);
+    single_boundary(b"100001", 1048577, false);
+}
+
+fn aggregate_boundary(size: &[u8], n: usize, accepted: bool) {
+    let mut input = chunk_start();
+
+    input.extend_from_bytes(b"80000\r\n");
+    input.extend_with_copies(b'a', 524288);
+    input.extend_from_bytes(b"\r\n");
+
+    input.extend_from_bytes(size);
+    input.extend_from_bytes(b"\r\n");
+    input.extend_with_copies(b'b', n);
+    input.extend_from_bytes(b"\r\n0\r\n\r\n");
+
+    if accepted {
+        let mut expected = Vec::new();
+
+        expected.extend_with_copies(b'a', 524288);
+        expected.extend_with_copies(b'b', n);
+
+        chunk(input.as_slice(), expected.as_slice());
+    } else {
+        bad_chunk(input.as_slice());
+    }
+}
+
+#[test]
+fn aggregate_chunk_boundaries() {
+    aggregate_boundary(b"7ffff", 524287, true);
+    aggregate_boundary(b"80000", 524288, true);
+    aggregate_boundary(b"80001", 524289, false);
 }

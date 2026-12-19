@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The restricted chunked profile accepts no extensions or trailers.
+//! Size spellings have 1..8 hexadecimal digits. A zero size consumes
+//! the final CRLF and must leave no further bytes.
+
+use crate::scan;
+
+ghost { from Prim.Native.Nat use suc };
+ghost { from Rattle.core.specs.Text.Char use is_ascii_hexdigit, digit_value };
+
+#[total]
+fn nibble(b: u8) -> usize
+    requires { is_ascii_hexdigit b ≡ true }
+    ensures { result ≡ digit_value b }
+    ensures small { result ≤ 15 }
+{
+    if b.is_ascii_digit() {
+        (b - b'0') as usize
+    } else if b.is_ascii_lowercase() {
+        (b - b'a') as usize + 10
+    } else {
+        (b - b'A') as usize + 10
+    }
+}
+
+#[total]
+fn fits(n: usize, d: usize) -> bool
+    ensures { result ≡ specs.hex_fits n d }
+{
+    n < 65536 || (n == 65536 && d == 0)
+}
+
+/// Bound the spelling before arithmetic and each multiply before use.
+#[total]
+fn size(row: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.hex_size row.now }
+{
+    if row.len() == 0 || row.len() > 8 {
+        return None;
+    }
+
+    let mut n = 0usize;
+
+    for &b in row {
+        if !b.is_ascii_hexdigit() {
+            return None;
+        }
+
+        let d = nibble(b);
+
+        if !fits(n, d) {
+            return None;
+        }
+
+        n = n * 16 + d;
+    }
+
+    Some(n)
+}
+
+/// For the zero-size line the second CRLF is the empty trailer section.
+#[total]
+fn piece(input: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures {
+        elim result [
+          | Some it ↦ specs.piece input.now ≡ Some (it.0.now, it.1.now)
+          | None ↦ specs.piece input.now ≡ None
+        ]
+    }
+{
+    let (row, wire) = scan::line(input)?;
+    let n = size(row)?;
+
+    if n > wire.len() {
+        return None;
+    }
+
+    let (part, after) = wire.split_at(n);
+
+    if !scan::prefix(after, b"\r\n") {
+        return None;
+    }
+
+    Some((part, after.split_at(2).1))
+}
+
+#[total]
+fn room(total: usize, count: usize) -> bool
+    ensures { result ≡ leb (total + count) 1048576 }
+{
+    total <= 1048576 && count <= 1048576 - total
+}
+
+#[total]
+fn terminal(rest: &[u8]) -> bool
+    ensures { result ≡ specs.terminal rest.now }
+{
+    scan::empty(rest)
+}
+
+/// The zero chunk has its own slot. Only positive chunks reduce left.
+#[total]
+fn walk(input: &[u8], slots: usize) -> Option<Vec<u8>>
+    ensures { result ≡ specs.run_chunks (suc slots) input.now [] }
+{
+    let capacity = if input.len() > 1048576 { 1048576 } else { input.len() };
+    let mut out = Vec::with_capacity(capacity);
+    let mut rest = input;
+    let mut left = slots;
+
+    'pump: loop {
+        let (part, later) = piece(rest)?;
+
+        if !room(out.len(), part.len()) {
+            return None;
+        }
+
+        if scan::empty(part) {
+            if !terminal(later) {
+                return None;
+            }
+            return Some(out);
+        }
+
+        if left == 0 {
+            return None;
+        }
+
+        out.extend_from_bytes(part);
+        rest = later;
+        left -= 1;
+    }
+}
+
+#[total]
+pub fn decode(input: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.decode input.now }
+{
+    walk(input, 4096)
+}

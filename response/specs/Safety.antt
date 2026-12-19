@@ -10,7 +10,11 @@ from Rattle.response.specs use
     Bytes, Framing, Absent, Fixed, Chunked,
     Head, Reply, reply,
     matches_length, body_ok,
+    uses_chunks, decoded, deliver, decode,
     parse_head, finish, parse
+
+from Rattle.response.specs.ChunkGrammar use
+    Chunks, decode_sound
 
 from RattleGenerated.Prelude use
     Bool, Option, None, Some, [],
@@ -22,6 +26,7 @@ from RattleGenerated.Prelude use
 from native.Bool use eqb-eq-true_iff, leb-eq-true_iff
 from native.List use take-append-drop
 from std.Bool use and-eq-true_iff, true≢false
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none-ne-some, some-injective
 from std.Path use subst, sym
 
@@ -76,24 +81,74 @@ body_safe closed code mode n ok =
         length_exact closed mode n
           (grind only (a, b, checks.1))))
 
--- ---- Input decomposition
+-- ---- Payload interpretation
 
--- The returned head agrees with the separately computed head.
--- The body is the entire suffix from the reported offset.
--- No byte after the body can have been silently discarded.
+-- Ordinary bodies use the exact suffix and retain their previous
+-- framing guarantees. A chunked body has a complete grammar witness.
+-- The unconditional size bound is available in either case.
 
-abbrev pub Safe :
-    Bool → Bytes → Reply → Type 0
-Safe closed input r =
-    (position : Head × ℕ)
-    × (parse_head input ≡ Some position)
-    × (position.0 ≡ r.head)
-    × (position.1 ≤ 16384)
-    × (position.1 ≤ length input)
-    × (r.body ≡ drop position.1 input)
-    × (input ≡ take position.1 input ++ r.body)
-    × BodySafe closed r.head.status r.head.framing
-        (length r.body)
+abbrev pub Payload :
+    Bool → Head → Bytes → Bytes → Type 0
+Payload closed h wire body =
+    (length body ≤ 1048576)
+    × (((body ≡ wire)
+         × BodySafe closed h.status h.framing (length body))
+       ⊎ ((h.framing ≡ Chunked)
+          × (h.status ≢ 204)
+          × (h.status ≢ 304)
+          × (h.status ≡ 205 → length body ≡ 0)
+          × Chunks 4097 wire body))
+
+-- In particular, an ordinary chunked response cannot take the
+-- direct-suffix branch. The only remaining possibility is a full
+-- decomposition into chunk frames.
+
+chunk_required :
+    (closed : Bool) (code n : ℕ) (mode : Framing)
+    → BodySafe closed code mode n
+    → code ≢ 204
+    → code ≢ 304
+    → mode ≡ Chunked
+    → ⊥
+chunk_required closed code n mode safe a b eq =
+    subst (λ m. Exact closed m n) eq (safe.4 a b)
+
+abbrev Alternatives :
+    Bool → Head → Bytes → Bytes → Type 0
+Alternatives closed h wire body =
+    ((body ≡ wire)
+      × BodySafe closed h.status h.framing (length body))
+    ⊎ ((h.framing ≡ Chunked)
+       × (h.status ≢ 204)
+       × (h.status ≢ 304)
+       × (h.status ≡ 205 → length body ≡ 0)
+       × Chunks 4097 wire body)
+
+chunk_case :
+    (closed : Bool) (h : Head) (wire body : Bytes)
+    → Alternatives closed h wire body
+    → h.status ≢ 204
+    → h.status ≢ 304
+    → h.framing ≡ Chunked
+    → Chunks 4097 wire body
+chunk_case closed h _ body (inl ordinary) a b mode =
+    absurd
+      (chunk_required closed h.status (length body) h.framing
+        ordinary.1 a b mode)
+chunk_case _ _ _ _ (inr stream) _ _ _ = stream.4
+
+pub chunked_payload :
+    (closed : Bool) (h : Head) (wire body : Bytes)
+    → Payload closed h wire body
+    → h.status ≢ 204
+    → h.status ≢ 304
+    → h.framing ≡ Chunked
+    → Chunks 4097 wire body × (length body ≤ 1048576)
+chunked_payload closed h wire body safe a b mode =
+    (chunk_case closed h wire body safe.1 a b mode,
+     safe.0)
+
+-- ---- Successful completion
 
 accepted :
     (b : Bool) (candidate r : Reply)
@@ -104,6 +159,89 @@ accepted true candidate r e =
 accepted false _ r e =
     absurd (none-ne-some r e)
 
+flags :
+    (code : ℕ) (mode : Framing)
+    → uses_chunks code mode ≡ true
+    → (mode ≡ Chunked) × (code ≢ 204) × (code ≢ 304)
+flags _ Absent e = absurd (true≢false (sym e))
+flags _ (Fixed _) e = absurd (true≢false (sym e))
+flags code Chunked e =
+    (refl,
+     (λ h. absurd (grind only (e, h))),
+     (λ h. absurd (grind only (e, h))))
+
+abbrev Delivered :
+    Bool → Head → Bytes → Reply → Type 0
+Delivered closed h wire r =
+    (h ≡ r.head)
+    × Payload closed r.head wire r.body
+
+decoded_safe :
+    (closed : Bool) (h : Head) (wire : Bytes)
+    (candidate : Option Bytes) (r : Reply)
+    → uses_chunks h.status h.framing ≡ true
+    → decode wire ≡ candidate
+    → decoded h candidate ≡ Some r
+    → Delivered closed h wire r
+decoded_safe _ _ _ None r _ _ e =
+    absurd (none-ne-some r e)
+decoded_safe closed h wire (Some body) r chosen parsed e =
+    let reset =
+        not (eqb h.status 205) || eqb (length body) 0 in
+    let hit = accepted reset (reply h body) r e in
+    let mode = flags h.status h.framing chosen in
+    let stream = decode_sound wire body parsed in
+    let reset_ok : h.status ≡ 205 → length body ≡ 0 =
+        λ eq. grind only (eq, hit.0) in
+    let base : Delivered closed h wire (reply h body) =
+        (refl,
+         (stream.1,
+          inr (mode.0, mode.1, mode.2, reset_ok, stream.0))) in
+    subst (Delivered closed h wire) hit.1 base
+
+deliver_safe :
+    (closed : Bool) (h : Head) (wire : Bytes)
+    (chosen : Bool) (r : Reply)
+    → uses_chunks h.status h.framing ≡ chosen
+    → deliver closed h wire chosen ≡ Some r
+    → Delivered closed h wire r
+deliver_safe closed h wire true r test e =
+    decoded_safe closed h wire (decode wire) r test refl e
+deliver_safe closed h wire false r _ e =
+    let check =
+        body_ok closed h.status h.framing (length wire) in
+    let hit = accepted check (reply h wire) r e in
+    let ordinary =
+        body_safe closed h.status h.framing
+          (length wire) hit.0 in
+    let base : Delivered closed h wire (reply h wire) =
+        (refl, (ordinary.0, inl (refl, ordinary))) in
+    subst (Delivered closed h wire) hit.1 base
+
+-- ---- Input decomposition
+
+-- The returned head agrees with the separately computed head.
+-- The complete suffix after the head is interpreted by Payload.
+-- Its chunked branch accounts for every framing and payload byte.
+
+abbrev pub Safe :
+    Bool → Bytes → Reply → Type 0
+Safe closed input r =
+    (position : Head × ℕ)
+    × (parse_head input ≡ Some position)
+    × (position.0 ≡ r.head)
+    × (position.1 ≤ 16384)
+    × (position.1 ≤ length input)
+    × (input ≡ take position.1 input ++ drop position.1 input)
+    × Payload closed r.head (drop position.1 input) r.body
+
+gate_reply :
+    (b : Bool) (candidate : Option Reply) (r : Reply)
+    → cond b candidate None ≡ Some r
+    → (b ≡ true) × (candidate ≡ Some r)
+gate_reply true _ _ e = (refl, e)
+gate_reply false _ r e = absurd (none-ne-some r e)
+
 finish_safe :
     (closed : Bool) (input : Bytes)
     (candidate : Option (Head × ℕ)) (r : Reply)
@@ -113,32 +251,27 @@ finish_safe :
 finish_safe _ _ None r _ e =
     absurd (none-ne-some r e)
 finish_safe closed input (Some p) r parsed e =
-    let payload = drop p.1 input in
+    let wire = drop p.1 input in
     let bounded =
         leb p.1 16384 && leb p.1 (length input) in
-    let good =
-        body_ok closed p.0.status p.0.framing
-          (length payload) in
+    let chosen =
+        uses_chunks p.0.status p.0.framing in
     let hit =
-        accepted (bounded && good)
-          (reply p.0 payload) r e in
-    let checks =
-        (and-eq-true_iff bounded good).0 hit.0 in
+        gate_reply bounded
+          (deliver closed p.0 wire chosen) r e in
     let sizes =
         (and-eq-true_iff
           (leb p.1 16384)
-          (leb p.1 (length input))).0 checks.0 in
-    let base : Safe closed input (reply p.0 payload) =
-        (p,
-         parsed,
-         refl,
-         (leb-eq-true_iff p.1 16384).0 sizes.0,
-         (leb-eq-true_iff p.1 (length input)).0 sizes.1,
-         refl,
-         sym (take-append-drop p.1 input),
-         body_safe closed p.0.status p.0.framing
-           (length payload) checks.1) in
-    subst (Safe closed input) hit.1 base
+          (leb p.1 (length input))).0 hit.0 in
+    let result =
+        deliver_safe closed p.0 wire chosen r refl hit.1 in
+    (p,
+     parsed,
+     result.0,
+     (leb-eq-true_iff p.1 16384).0 sizes.0,
+     (leb-eq-true_iff p.1 (length input)).0 sizes.1,
+     sym (take-append-drop p.1 input),
+     result.1)
 
 pub parse_safe :
     (closed : Bool) (input : Bytes) (r : Reply)
@@ -146,3 +279,25 @@ pub parse_safe :
     → Safe closed input r
 parse_safe closed input r e =
     finish_safe closed input (parse_head input) r refl e
+
+-- A direct public corollary for ordinary chunked responses.
+
+pub parse_chunked :
+    (closed : Bool) (input : Bytes) (r : Reply)
+    → parse closed input ≡ Some r
+    → r.head.status ≢ 204
+    → r.head.status ≢ 304
+    → r.head.framing ≡ Chunked
+    → (position : Head × ℕ)
+      × (parse_head input ≡ Some position)
+      × (position.0 ≡ r.head)
+      × (position.1 ≤ length input)
+      × Chunks 4097 (drop position.1 input) r.body
+      × (length r.body ≤ 1048576)
+parse_chunked closed input r e a b mode =
+    let safe = parse_safe closed input r e in
+    let position = safe.0 in
+    let stream =
+        chunked_payload closed r.head
+          (drop position.1 input) r.body safe.6 a b mode in
+    (position, safe.1, safe.2, safe.4, stream.0, stream.1)

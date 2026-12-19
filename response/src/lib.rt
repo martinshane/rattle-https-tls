@@ -2,23 +2,28 @@
 
 //! Restricted HTTP/1.1 response parsing for GET and POST.
 //!
-//! All returned bytes borrow the original complete response.
 //! Informational responses are consumed before the final head.
+//! The final head borrows the original input.
 //!
-//! An ordinary chunked response is recognized by parse_head and
-//! rejected by the complete-response entry points until the
-//! chunked decoder is available.
+//! Fixed-length, authenticated-close and no-content responses borrow
+//! their payload. Ordinary chunked responses own the decoded bytes.
+//!
+//! Chunk extensions and nonempty trailers are outside this profile.
 
 #![targets("x86_64-linux")]
 
 mod scan;
 mod fields;
 mod head;
+mod chunks;
 
 #[cfg(test)]
 mod tests;
 
+use std::borrow::{Cow, CowSlice};
 use std::marker::Model;
+
+ghost { from Rattle.std.specs.Borrow use contents };
 
 /// The framing declaration found in the final head.
 #[derive(Clone, Copy)]
@@ -57,17 +62,20 @@ impl<'a> Model for Head<'a> {
 }
 
 /// A response whose complete payload passed the framing checks.
-#[derive(Clone, Copy)]
+///
+/// Use body.as_ref() to obtain the decoded payload bytes.
+/// The original Transfer-Encoding header remains in the head.
+#[derive(Drop)]
 pub struct Response<'a> {
     pub head: Head<'a>,
-    pub body: &'a [u8],
+    pub body: CowSlice<'a, u8>,
 }
 
 impl<'a> Model for Response<'a> {
     ghost Value = { specs.Reply };
 
     ghost Response = {
-        λ head body. specs.reply head body.now
+        λ head body. specs.reply head (contents body)
     };
 }
 
@@ -99,6 +107,10 @@ pub fn parse_head(input: &[u8]) -> Option<(Head<'_>, usize)>
     Some((parsed, n - spare))
 }
 
+/// The original non-chunked framing policy.
+///
+/// Chunked bodies are handled by complete before reaching this
+/// comparison. A 304 may carry chunked metadata without a body.
 #[total]
 fn matches_length(closed: bool, mode: Framing, n: usize) -> bool
     ensures { result ≡ specs.matches_length closed mode n }
@@ -134,6 +146,52 @@ fn body_ok(
     matches_length(closed, mode, n)
 }
 
+/// Status semantics take precedence over a transfer-coding declaration.
+#[total]
+fn uses_chunks(code: u16, mode: Framing) -> bool
+    ensures { result ≡ specs.uses_chunks code mode }
+{
+    match mode {
+        Framing::Chunked => code != 204 && code != 304,
+        _ => false,
+    }
+}
+
+/// The input is already positioned immediately after the final head.
+#[total]
+fn complete<'a>(
+    closed: bool,
+    h: Head<'a>,
+    wire: &'a [u8],
+) -> Option<Response<'a>>
+    ensures {
+        result ≡ specs.deliver closed h wire.now
+            (specs.uses_chunks h.status h.framing)
+    }
+{
+    if uses_chunks(h.status, h.framing) {
+        let decoded = chunks::decode(wire)?;
+
+        if h.status == 205 && decoded.len() != 0 {
+            return None;
+        }
+
+        return Some(Response {
+            head: h,
+            body: Cow::Owned(decoded),
+        });
+    }
+
+    if !body_ok(closed, h.status, h.framing, wire.len()) {
+        return None;
+    }
+
+    Some(Response {
+        head: h,
+        body: Cow::Borrowed(wire),
+    })
+}
+
 #[total]
 fn finish<'a>(
     closed: bool,
@@ -150,18 +208,16 @@ fn finish<'a>(
         return None;
     }
 
-    let body = input.split_at(used).1;
+    let wire = input.split_at(used).1;
 
-    if !body_ok(closed, parsed.status, parsed.framing, body.len()) {
-        return None;
-    }
-
-    Some(Response { head: parsed, body })
+    complete(closed, parsed, wire)
 }
 
 /// Accept a complete independently framed response.
 ///
 /// A fixed-length response must use exactly all the remaining bytes.
+/// A chunked response must consume the terminating empty trailer
+/// section and leave no further bytes.
 /// An ordinary close-delimited response requires parse_closed.
 #[total]
 pub fn parse(input: &[u8]) -> Option<Response<'_>>

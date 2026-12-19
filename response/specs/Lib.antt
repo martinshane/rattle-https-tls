@@ -5,10 +5,11 @@
 -- Byte scanning and header syntax adapted from
 -- martinshane/rattle-web http/specs/Lib.antt.
 --
--- The parser consumes a bounded sequence of informational heads and
--- exactly one final response. Chunked framing is classified here.
--- Decoding a chunked body belongs to a subsequent module.
+-- Chunked framing has an independent decomposition grammar in
+-- ChunkGrammar.antt. Safety.antt relates both forms of payload
+-- completion to the public parser.
 
+pub mod ChunkGrammar
 pub mod Safety
 
 from Prim.Native.Nat use suc, zero
@@ -22,8 +23,9 @@ from RattleGenerated.Prelude use
 
 from Rattle.core.specs.Traits.Cmp use list_eq
 from Rattle.core.specs.Text.Char use
-    eq_ignore_ascii_case, is_ascii_alphanumeric,
-    is_ascii_digit, is_ascii_graphic
+    digit_value, eq_ignore_ascii_case,
+    is_ascii_alphanumeric, is_ascii_digit,
+    is_ascii_graphic, is_ascii_hexdigit
 from Rattle.core.specs.Sequences.Search use starts_with
 from std.List use reverse
 from text.TextBytes use bytes
@@ -45,6 +47,9 @@ max_body = 1048576
 
 abbrev pub max_wire : ℕ
 max_wire = 1179648
+
+abbrev pub max_chunks : ℕ
+max_chunks = 4096
 
 -- ---- Public models
 
@@ -100,26 +105,36 @@ abbrev pub contains : ℕ → Bytes → Bool
 contains _ [] = false
 contains b (x ∷ xs) = eqb b x || contains b xs
 
-abbrev pub cut : ℕ → Bytes → Option (Bytes × Bytes)
-cut _ [] = None
-cut sep (x ∷ xs) =
-    cond (eqb x sep) (Some ([], xs)) (
-      elim (cut sep xs) [
+abbrev pub cut_step :
+    ℕ → Bytes → Bool → Option (Bytes × Bytes)
+    → Option (Bytes × Bytes)
+cut_step x xs hit later =
+    cond hit (Some ([], xs)) (
+      elim later [
         None ↦ None
       | Some p ↦ Some (x ∷ p.0, p.1)
       ])
 
+abbrev pub cut : ℕ → Bytes → Option (Bytes × Bytes)
+cut _ [] = None
+cut sep (x ∷ xs) =
+    cut_step x xs (eqb x sep) (cut sep xs)
+
 -- CRLF is mandatory. A bare LF before the first CR is invalid.
 
-abbrev pub line : Bytes → Option (Bytes × Bytes)
-line input =
-    elim (cut 13 input) [
+abbrev pub line_result :
+    Option (Bytes × Bytes) → Option (Bytes × Bytes)
+line_result split =
+    elim split [
       None ↦ None
     | Some p ↦
         cond (not (contains 10 p.0) && starts_with eqb p.1 [ 10 ])
           (Some (p.0, drop 1 p.1))
           None
     ]
+
+abbrev pub line : Bytes → Option (Bytes × Bytes)
+line input = line_result (cut 13 input)
 
 -- ---- Field syntax
 
@@ -212,12 +227,13 @@ status row =
     elim (cut 32 row) [
       None ↦ None
     | Some p ↦
-        cond (same p.0 (bytes "HTTP/1.1"))
-          (elim (cut 32 p.1) [
-            None ↦ None
-          | Some q ↦ checked_code q.0 q.1
-          ])
-          None
+        elim (cut 32 p.1) [
+          None ↦ None
+        | Some q ↦
+            cond (same p.0 (bytes "HTTP/1.1"))
+              (checked_code q.0 q.1)
+              None
+        ]
     ]
 
 -- ---- Header block
@@ -335,6 +351,95 @@ parse_head input =
       (locate n (sequence max_info (take n input)))
       None
 
+-- ---- Hexadecimal chunk sizes
+
+-- For hexadecimal digit d, n * 16 + d must be at most 1048576.
+-- Test the threshold before the implementation performs arithmetic.
+
+abbrev pub hex_fits : ℕ → ℕ → Bool
+hex_fits n d =
+    ltb n 65536 || (eqb n 65536 && eqb d 0)
+
+abbrev pub hex_digits : ℕ → Bytes → Option ℕ
+hex_digits n [] = Some n
+hex_digits n (b ∷ rest) =
+    let d = digit_value b in
+    cond (is_ascii_hexdigit b && hex_fits n d)
+      (hex_digits (n * 16 + d) rest)
+      None
+
+abbrev pub hex_size : Bytes → Option ℕ
+hex_size row =
+    cond (leb 1 (length row) && leb (length row) 8)
+      (hex_digits 0 row)
+      None
+
+-- ---- One chunk
+
+-- A zero-sized chunk consumes the same two delimiters.
+-- Its second delimiter is the empty trailer section.
+
+abbrev pub take_piece :
+    Bytes → Option ℕ → Option (Bytes × Bytes)
+take_piece _ None = None
+take_piece wire (Some n) =
+    let after = drop n wire in
+    cond (leb n (length wire)
+          && starts_with eqb after [ 13, 10 ])
+      (Some (take n wire, drop 2 after))
+      None
+
+abbrev pub sized_piece :
+    Option (Bytes × Bytes) → Option (Bytes × Bytes)
+sized_piece None = None
+sized_piece (Some p) =
+    take_piece p.1 (hex_size p.0)
+
+abbrev pub piece : Bytes → Option (Bytes × Bytes)
+piece input = sized_piece (line input)
+
+-- ---- Complete chunk sequence
+
+-- The last chunk must end the received buffer.
+
+abbrev pub terminal : Bytes → Bool
+terminal rest = empty rest
+
+-- A continuation receives the remaining wire and accumulated output.
+
+abbrev pub Continue : Type 0
+Continue = Bytes → Bytes → Option Bytes
+
+abbrev pub consume :
+    Continue → Bytes → Bytes → Bytes → Option Bytes
+consume next out part rest =
+    cond (leb (length out + length part) max_body)
+      (cond (empty part)
+        (cond (terminal rest) (Some out) None)
+        (next rest (out ++ part)))
+      None
+
+abbrev pub advance :
+    Continue → Bytes → Option (Bytes × Bytes) → Option Bytes
+advance _ _ None = None
+advance next out (Some p) =
+    consume next out p.0 p.1
+
+-- One unit of fuel per frame, including the zero-sized final frame.
+-- The implementation realizes this recursion with a bounded loop.
+
+abbrev pub run_chunks :
+    ℕ → Bytes → Bytes → Option Bytes
+run_chunks zero _ _ = None
+run_chunks (suc fuel) wire out =
+    advance
+      (λ rest acc. run_chunks fuel rest acc)
+      out
+      (piece wire)
+
+abbrev pub decode : Bytes → Option Bytes
+decode wire = run_chunks (suc max_chunks) wire []
+
 -- ---- Complete response framing
 
 -- closed means the transport established authenticated closure.
@@ -358,15 +463,37 @@ body_ok closed code mode n =
              (eqb n 0)
              (matches_length closed mode n))
 
+abbrev pub uses_chunks : ℕ → Framing → Bool
+uses_chunks _ Absent = false
+uses_chunks _ (Fixed _) = false
+uses_chunks code Chunked =
+    not (eqb code 204) && not (eqb code 304)
+
+abbrev pub decoded :
+    Head → Option Bytes → Option Reply
+decoded _ None = None
+decoded h (Some payload) =
+    cond (not (eqb h.status 205) || eqb (length payload) 0)
+      (Some (reply h payload))
+      None
+
+abbrev pub deliver :
+    Bool → Head → Bytes → Bool → Option Reply
+deliver closed h wire false =
+    cond (body_ok closed h.status h.framing (length wire))
+      (Some (reply h wire))
+      None
+deliver _ h wire true =
+    decoded h (decode wire)
+
 abbrev pub finish :
     Bool → Bytes → Option (Head × ℕ) → Option Reply
 finish _ _ None = None
 finish closed input (Some p) =
-    let payload = drop p.1 input in
-    cond ((leb p.1 max_head && leb p.1 (length input))
-          && body_ok closed p.0.status p.0.framing
-               (length payload))
-      (Some (reply p.0 payload))
+    let wire = drop p.1 input in
+    cond (leb p.1 max_head && leb p.1 (length input))
+      (deliver closed p.0 wire
+        (uses_chunks p.0.status p.0.framing))
       None
 
 abbrev pub parse : Bool → Bytes → Option Reply

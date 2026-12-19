@@ -1,9 +1,12 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- Adapted from martinshane/rattle-web http/proofs/Invariants.antt.
+-- The output accumulator follows request/proofs/Invariants.antt.
 
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc
 
 from Rattle.response.crate.given use
     fields-left-given,
@@ -11,16 +14,19 @@ from Rattle.response.crate.given use
     fields-same_name-given,
     fields-field_chars-given,
     fields-value_chars-given,
-    fields-number-given
+    fields-number-given,
+    chunks-size-given,
+    chunks-walk-given
 
 from Rattle.response.specs use
     Bytes, Framing, left_trim, same_name,
-    every, field_char, value_char, empty, digits
+    every, field_char, value_char, empty, digits,
+    hex_digits, run_chunks
 
 from RattleOwnership.References use RefValue
 
 from RattleGenerated.Prelude use
-    Bool, false, length, ℕ,
+    Bool, [], false, length, ℕ,
     ◌≡◌, ◌≤◌
 
 from std.List use reverse
@@ -75,9 +81,6 @@ fields-value_chars = record {
 
 -- ---- Decimal accumulator
 
--- The checked accumulator makes multiplication and addition safe.
--- The remaining digits determine precisely the same optional result.
-
 abbrev pub fields-number {𝓁} :
     fields-number-given {𝓁, _}
 fields-number = record {
@@ -97,3 +100,35 @@ head-more-size extra _ _ = extra
 abbrev pub head-sequence-size :
     ℕ → RefValue Bytes → ℕ
 head-sequence-size extra _ = extra
+
+-- ---- Hexadecimal size reader
+
+-- Bounds on the original spelling have to survive the loop.
+-- The remaining input and accumulated value determine exactly
+-- the original optional result.
+
+abbrev pub chunks-size {𝓁} :
+    chunks-size-given {𝓁, _}
+chunks-size = record {
+  loop-b = λ now.
+      (1 ≤ length now.args.row.now)
+      × (length now.args.row.now ≤ 8)
+      × (now.n ≤ 1048576)
+      × (hex_digits 0 now.args.row.now
+          ≡ hex_digits now.n now.b-iterator);
+}
+
+-- ---- Decoding loop
+
+-- Preserve the result of completing the unprocessed suffix.
+-- The remaining positive-frame count decreases on every back edge.
+-- The terminal zero frame is accounted for by suc.
+
+abbrev pub chunks-walk {𝓁} :
+    chunks-walk-given {𝓁, _}
+chunks-walk = record {
+  pump = λ now.
+      run_chunks (suc now.args.slots) now.args.input.now []
+        ≡ run_chunks (suc now.left) now.rest.now now.out;
+  pump-measure = λ now. now.left;
+}

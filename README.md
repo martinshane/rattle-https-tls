@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The URL parser, the GET/POST request builder and the response head/framing parser are proven (chunked bodies not yet), and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. Chunked decoding, the JSON parser and the demo programs are not done yet. Rattle itself is an unaudited research preview.
+> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser and the demo programs are not done yet. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -28,7 +28,7 @@ The current scope assumes caller-supplied serialized JSON. JSON encoding and str
 |---|---|
 | URL parsing (`https://` only, DNS hostnames, port, path, query) | **Proven** in Rattle, FFI-free (`url/`) |
 | GET and POST request construction (validated headers, bounded POST bodies) | **Proven** in Rattle, FFI-free (`request/`) |
-| HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | **Proven** in Rattle, FFI-free (`response/`), except chunked decoding (planned) |
+| HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | **Proven** in Rattle, FFI-free (`response/`) |
 | JSON parsing | Planned: proven in Rattle |
 | TLS 1.2, certificate and hostname validation | Trusted BearSSL 0.6 (sha256-pinned) and configuration; runtime-tested, not proven |
 | Socket I/O and TLS integration | Trusted C wrapper (`tls/c/`), one named axiom; runtime-tested, not proven |
@@ -143,8 +143,9 @@ executable-level guarantee.
 ### `response`: HTTP/1.1 response head and framing
 
 `response::parse(&[u8])` takes a complete received response and returns
-`Option<Response>`: status code, reason phrase, the original header block
-and the body, all borrowed from the input. `response::parse_closed` also
+`Option<Response>`: status code, reason phrase and the original header
+block, borrowed from the input, and the body (borrowed, or an owned
+decoded copy for chunked responses). `response::parse_closed` also
 accepts a response whose body runs until the connection closes; the
 caller may use it only after the TLS layer has confirmed a proper close,
 because a byte buffer cannot show why the connection ended
@@ -164,8 +165,11 @@ The accepted profile is deliberately strict:
   exactly `chunked`. The body must be exactly the declared length: a
   truncated body or extra bytes after it are rejected. Bodies are capped
   at 1 MiB. 204 and 304 have no body; 205 must be empty.
-- Chunked responses are recognized but rejected by both entry points
-  until the chunked decoder exists.
+- Chunked bodies: sizes of 1–8 hex digits (no `+`, `0x` or spaces),
+  exact CRLFs, at most 4,096 data chunks and 1 MiB decoded. Chunk
+  extensions, trailers and any bytes after the final chunk are rejected.
+  (RFC 9112 asks general recipients to ignore unknown chunk extensions;
+  this stricter profile is a deliberate interoperability limit.)
 
 What the compiler checked (same revision and flags):
 
@@ -178,13 +182,19 @@ What the compiler checked (same revision and flags):
   bytes followed by the returned body, the head is at most 16 KiB, the body
   at most 1 MiB, 204/304/205 bodies are empty, and otherwise a body framed
   by `Content-Length` has exactly that many bytes (stated with ordinary
-  equality, not with the parser's own length check). Header syntax itself
+  equality, not with the parser's own length check). For chunked
+  responses, `parse_chunked` adds that the decoded body is exactly the
+  in-order concatenation of the chunk payloads under a separately written
+  chunk grammar (`response/specs/ChunkGrammar.antt`, with its own hex
+  arithmetic), and at most 1 MiB. Header syntax itself
   is specified only by the executable parser; there is no separate proof
   against the RFC grammar.
-- **Tests and mutations.** All 8 test functions passed (`bazel test
-  //response:response_test`). Ten deliberate changes were each rejected by
-  a named proof goal. P10 changes code and reference together to accept
-  truncated bodies; only the independent theorem catches it.
+- **Tests and mutations.** All 11 test functions passed (`bazel test
+  //response:response_test`). Nineteen deliberate changes (P01–P10 for
+  the head and framing, K01–K09 for chunked decoding) were each rejected
+  by a named proof goal. P10 and K09 change code and reference together
+  (accepting truncated bodies; accepting bytes after the last chunk);
+  only the independent theorems catch them.
 
 The scanner is adapted from the proven HTTP head parser in
 [rattle-web](https://github.com/martinshane/rattle-web).
@@ -277,7 +287,10 @@ compiled, proved and passed their tests on the first compiler run with
 no changes. The TLS round's files (C wrapper, Bazel rules for BearSSL,
 adapter, consumer, scripts) also built and passed on the first run, and
 all five public-host results matched what Codex predicted before any
-run. The C-side break described above was added by Claude to show
+run. The chunked decoder's new chunk-grammar proof needed three small
+fixes from the first compiler run (two tuple `let`s needed type
+annotations and one empty list needed an explicit type); nothing in the
+contracts changed. The C-side break described above was added by Claude to show
 the limit of the proofs.
 
 Run `python3 -B tests/fixtures/urls.py`, `requests.py` and `responses.py`
@@ -289,8 +302,8 @@ and proof builds above check the implementation.
 
 1. Bootstrap Rattle and obtain a verdict for a C call with an explicit axiom. *(done)*
 2. Fetch a bounded response through BearSSL and test certificate failures. *(done)*
-3. Prove the URL *(done)*, request *(done)* and HTTP/1.1 response contracts *(head and
-   Content-Length framing done; chunked decoding open)*, including
+3. Prove the URL *(done)*, request *(done)* and HTTP/1.1 response contracts *(done,
+   including chunked decoding)*, including
    Content-Length and chunked response framing. Support GET and POST with
    validated caller-supplied headers and bounded POST bodies. Reject header
    injection and caller overrides of Host, Content-Length and Transfer-Encoding.

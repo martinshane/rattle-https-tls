@@ -196,6 +196,42 @@ python3 -B tests/fixtures/responses.py
 Chunked body decoding is a separate verification stage. Its planned
 fixtures establish no claim that this response parser decodes chunks.
 
+## HTTP chunked decoding
+
+Run on 2026-12-19 on the same kind of RunPod pod (`--config=recheck`
+build of `//response:response`). Each mutation was applied alone; the
+baseline was restored and rebuilt green afterwards (rc 0). The edits
+are machine-readable in
+[`tests/mutations/chunks.json`](tests/mutations/chunks.json). All
+implementation edits apply to `response/src/chunks.rt`.
+
+| ID | Old text | New text | Expected detection | Status |
+|---|---|---|---|---|
+| K01 | `row.len() > 8` | `row.len() > 9` | `chunks-size` spelling bound | Rejected: `chunks-size` goal `loop-b-init` (line 45) |
+| K02 | `n = n * 16 + d;` | `n = n * 15 + d;` | `chunks-size` hexadecimal accumulator invariant | Rejected: `chunks-size` goal `loop-b-preserved` (line 45) |
+| K03 | `if !b.is_ascii_hexdigit() {` | `if !b.is_ascii_digit() {` | `chunks-size` acceptance of hexadecimal letters | Rejected: `chunks-size` goal `returns-then-not-is_ascii_digit` (line 47) |
+| K04 | `scan::prefix(after, b"\r\n")` | `scan::prefix(after, b"\n\n")` | `chunks-piece` exact delimiter | Rejected: `chunks-piece` goal `returns-then-not-prefix` (line 82) |
+| K05 | `after.split_at(2).1` | `after.split_at(1).1` | `chunks-piece` exact remaining suffix | Rejected: `chunks-piece` goal `returns` (line 85) |
+| K06 | `count <= 1048576 - total` | `count < 1048576 - total` | `chunks-room` inclusive aggregate limit | Rejected: `chunks-room` goal `returns` (line 92) |
+| K07 | `out.extend_from_bytes(part);` | `out.extend_from_bytes(b"");` | `chunks-walk` accumulated output invariant | Rejected: `chunks-walk` goal `pump-preserved` (line 132) |
+| K08 | `walk(input, 4096)` | `walk(input, 4095)` | `chunks-decode` exact positive-frame budget | Rejected: `chunks-decode` goal `returns` (line 140) |
+| K09 | Coordinated, see below | Accept trailing bytes after the last chunk | Independent `terminal_empty` theorem | Rejected: `response/specs/ChunkGrammar.antt:292` (`terminal_empty`): expected `true ≡ false`, got `true ≡ terminal (x' ∷ x'')` |
+
+K09 makes both edits together, so the implementation and the
+executable specification agree on accepting bytes after the final
+empty trailer section (for example `0\r\n\r\nx`):
+
+| File | Old text | New text |
+|---|---|---|
+| `response/src/chunks.rt` | `scan::empty(rest)` | `rest.len() == rest.len()` |
+| `response/specs/Lib.antt` | `terminal rest = empty rest` | `terminal _ = true` |
+
+Only the separately stated chunk grammar catches it.
+
+After the chunked change, P01–P10 were rerun on the new baseline and
+all ten were still rejected by the same functions (P08/P09 now at
+`matches_length` line 122, P10 at `response/specs/Safety.antt:46`).
+
 ## TLS adapter and conditional consumer
 
 Apply each replacement independently and require exactly one

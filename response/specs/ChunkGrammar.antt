@@ -1,0 +1,387 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Independent grammar and soundness of the restricted chunk decoder.
+--
+-- A grammar witness describes every byte of the supplied wire and
+-- concatenates exactly the payloads of its positive-sized frames.
+--
+-- The indexed grammar follows the style of anthropics/rattle
+-- rattle/tests/programs/inputs/echo/specs/Lib.antt.
+--
+-- The decomposition arguments follow the URL grammar in this repo.
+
+from Prim.Native.Nat use suc, zero
+
+from Rattle.response.specs use
+    Bytes, Continue,
+    same, empty, every, contains, cut, cut_step, line, line_result,
+    hex_fits, hex_digits, hex_size,
+    take_piece, sized_piece, piece,
+    terminal, consume, advance, run_chunks, decode
+
+from Rattle.core.specs.Text.Char use
+    is_ascii_hexdigit, digit_value
+
+from Rattle.core.specs.Sequences.Search use starts_with
+from Rattle.core.specs.Lemmas.Traits.CmpLists use same_if_list_eq
+
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, [],
+    cond, drop, eqb, false, leb, length, not,
+    refl, take, true, ℕ,
+    ◌&&◌, ◌++◌, ◌∷◌,
+    ◌+◌, ◌*◌, ◌≡◌, ◌<◌, ◌≤◌
+
+from native.Bool use eqb-eq-true_iff, leb-eq-true_iff
+from native.List use take-append-drop, length-take_of_le
+
+from std.Bool use and-eq-true_iff, true≢false
+from std.List use append-nil, append_assoc
+from std.Option use none-ne-some, some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Declarative grammar
+
+-- Evaluate the entire numeral mathematically.
+-- This fold has no running limit or overflow guard.
+
+abbrev pub base16 : ℕ → Bytes → ℕ
+base16 n [] = n
+base16 n (b ∷ rest) =
+    base16 (n * 16 + digit_value b) rest
+
+abbrev pub Spells : Bytes → ℕ → Type 0
+Spells ds n =
+    (1 ≤ length ds)
+    × (length ds ≤ 8)
+    × (every is_ascii_hexdigit ds ≡ true)
+    × (base16 0 ds ≡ n)
+
+-- Exact decomposition of one frame.
+-- The payload may contain any bytes, including CRLF.
+
+abbrev pub Frame : Bytes → Bytes → Bytes → Type 0
+Frame wire part rest =
+    (ds : Bytes)
+    × Spells ds (length part)
+    × (wire ≡ ds ++ (13 ∷ 10 ∷ (part ++ (13 ∷ 10 ∷ rest))))
+
+-- The index counts available frames, including the final zero.
+-- ending has no remaining wire bytes.
+-- adding appends a nonempty payload before the subsequent payloads.
+
+pub data Chunks : ℕ → Bytes → Bytes → Type 0 where
+  ending :
+      (fuel : ℕ) (wire : Bytes)
+      → Frame wire [] []
+      → Chunks (suc fuel) wire []
+
+  adding :
+      (fuel : ℕ) (wire part rest later : Bytes)
+      → Frame wire part rest
+      → 0 < length part
+      → Chunks fuel rest later
+      → Chunks (suc fuel) wire (part ++ later)
+
+-- ---- Successful optional checks
+
+gate :
+    {A : Type 0}
+    → (b : Bool) (candidate : Option A) (answer : A)
+    → cond b candidate None ≡ Some answer
+    → (b ≡ true) × (candidate ≡ Some answer)
+gate true _ _ e = (refl, e)
+gate false _ answer e = absurd (none-ne-some answer e)
+
+-- ---- The hexadecimal reader agrees with the mathematical fold.
+
+digits_sound :
+    (n : ℕ) (ds : Bytes) (answer : ℕ)
+    → hex_digits n ds ≡ Some answer
+    → (every is_ascii_hexdigit ds ≡ true)
+      × (base16 n ds ≡ answer)
+digits_sound n [] answer e =
+    (refl, some-injective n answer e)
+digits_sound n (b ∷ ds) answer e =
+    let d = digit_value b in
+    let next = n * 16 + d in
+    let step =
+        gate (is_ascii_hexdigit b && hex_fits n d)
+          (hex_digits next ds) answer e in
+    let tests =
+        (and-eq-true_iff
+          (is_ascii_hexdigit b)
+          (hex_fits n d)).0 step.0 in
+    let tail = digits_sound next ds answer step.1 in
+    ((and-eq-true_iff
+        (is_ascii_hexdigit b)
+        (every is_ascii_hexdigit ds)).1 (tests.0, tail.0),
+     tail.1)
+
+pub size_sound :
+    (ds : Bytes) (answer : ℕ)
+    → hex_size ds ≡ Some answer
+    → Spells ds answer
+size_sound ds answer e =
+    let width = leb 1 (length ds) && leb (length ds) 8 in
+    let hit = gate width (hex_digits 0 ds) answer e in
+    let bounds =
+        (and-eq-true_iff
+          (leb 1 (length ds))
+          (leb (length ds) 8)).0 hit.0 in
+    let numeral = digits_sound 0 ds answer hit.1 in
+    ((leb-eq-true_iff 1 (length ds)).0 bounds.0,
+     (leb-eq-true_iff (length ds) 8).0 bounds.1,
+     numeral.0,
+     numeral.1)
+
+-- ---- Scanner decomposition
+
+same_sound :
+    (xs ys : Bytes)
+    → same xs ys ≡ true
+    → xs ≡ ys
+same_sound xs ys ok =
+    same_if_list_eq eqb xs ys ok
+      (λ x y. (eqb-eq-true_iff x y).0)
+
+prefix_sound :
+    (xs ys : Bytes)
+    → starts_with eqb xs ys ≡ true
+    → xs ≡ ys ++ drop (length ys) xs
+prefix_sound xs ys ok =
+    let n = length ys in
+    sym (take-append-drop n xs)
+    ∙ ap (λ front. front ++ drop n xs)
+        (sym (same_sound ys (take n xs) ok))
+
+abbrev Cut :
+    Bytes → Option (Bytes × Bytes) → Type 0
+Cut _ None = Unit {0}
+Cut wire (Some p) =
+    wire ≡ p.0 ++ (13 ∷ p.1)
+
+cut_step_sound :
+    (x : ℕ) (xs : Bytes) (later : Option (Bytes × Bytes))
+    → Cut xs later
+    → (hit : Bool)
+    → eqb x 13 ≡ hit
+    → Cut (x ∷ xs) (cut_step x xs hit later)
+cut_step_sound x xs _ _ true e =
+    ap (λ b. b ∷ xs) ((eqb-eq-true_iff x 13).0 e)
+cut_step_sound _ _ None _ false _ = tt
+cut_step_sound x _ (Some _) before false _ =
+    ap (λ tail. x ∷ tail) before
+
+cut_sound :
+    (wire : Bytes)
+    → Cut wire (cut 13 wire)
+cut_sound [] = tt
+cut_sound (x ∷ xs) =
+    cut_step_sound x xs (cut 13 xs)
+      (cut_sound xs) (eqb x 13) refl
+
+abbrev Whole :
+    Bytes → (Bytes × Bytes) → Type 0
+Whole wire p =
+    wire ≡ p.0 ++ (13 ∷ 10 ∷ p.1)
+
+line_step_sound :
+    (wire : Bytes)
+    (split : Option (Bytes × Bytes))
+    (q : Bytes × Bytes)
+    → Cut wire split
+    → line_result split ≡ Some q
+    → Whole wire q
+line_step_sound _ None q _ e =
+    absurd (none-ne-some q e)
+line_step_sound wire (Some p) q before e =
+    let clean = not (contains 10 p.0) in
+    let lf = starts_with eqb p.1 [ 10 ] in
+    let candidate : Bytes × Bytes = (p.0, drop 1 p.1) in
+    let hit = gate (clean && lf) (Some candidate) q e in
+    let passed = (and-eq-true_iff clean lf).0 hit.0 in
+    let tail = prefix_sound p.1 [ 10 ] passed.1 in
+    let exact : Whole wire candidate =
+        before ∙ ap (λ xs. p.0 ++ (13 ∷ xs)) tail in
+    subst (Whole wire)
+      (some-injective candidate q hit.1)
+      exact
+
+pub line_sound :
+    (wire : Bytes) (p : Bytes × Bytes)
+    → line wire ≡ Some p
+    → Whole wire p
+line_sound wire p e =
+    line_step_sound wire (cut 13 wire) p
+      (cut_sound wire) e
+
+-- ---- One complete chunk
+
+abbrev ReadFrame :
+    Bytes → (Bytes × Bytes) → Type 0
+ReadFrame wire p = Frame wire p.0 p.1
+
+take_sound :
+    (wire ds tail : Bytes)
+    (number : Option ℕ)
+    (p : Bytes × Bytes)
+    → wire ≡ ds ++ (13 ∷ 10 ∷ tail)
+    → hex_size ds ≡ number
+    → take_piece tail number ≡ Some p
+    → ReadFrame wire p
+take_sound _ _ _ None p _ _ e =
+    absurd (none-ne-some p e)
+take_sound wire ds tail (Some n) p before size_ok e =
+    let after = drop n tail in
+    let enough = leb n (length tail) in
+    let crlf = starts_with eqb after [ 13, 10 ] in
+    let candidate : Bytes × Bytes = (take n tail, drop 2 after) in
+    let hit = gate (enough && crlf) (Some candidate) p e in
+    let checks = (and-eq-true_iff enough crlf).0 hit.0 in
+    let fits = (leb-eq-true_iff n (length tail)).0 checks.0 in
+    let amount = length-take_of_le n tail fits in
+    let ending_bytes =
+        prefix_sound after [ 13, 10 ] checks.1 in
+    let tail_exact =
+        sym (take-append-drop n tail)
+        ∙ ap (λ xs. take n tail ++ xs) ending_bytes in
+    let spelling =
+        subst (Spells ds) (sym amount)
+          (size_sound ds n size_ok) in
+    let exact : ReadFrame wire candidate =
+        (ds,
+         spelling,
+         before
+           ∙ ap (λ xs. ds ++ (13 ∷ 10 ∷ xs)) tail_exact) in
+    subst (ReadFrame wire)
+      (some-injective candidate p hit.1)
+      exact
+
+sized_sound :
+    (wire : Bytes)
+    (row : Option (Bytes × Bytes))
+    (p : Bytes × Bytes)
+    → line wire ≡ row
+    → sized_piece row ≡ Some p
+    → ReadFrame wire p
+sized_sound _ None p _ e =
+    absurd (none-ne-some p e)
+sized_sound wire (Some q) p parsed e =
+    take_sound wire q.0 q.1 (hex_size q.0) p
+      (line_sound wire q parsed) refl e
+
+pub piece_sound :
+    (wire : Bytes) (p : Bytes × Bytes)
+    → piece wire ≡ Some p
+    → Frame wire p.0 p.1
+piece_sound wire p e =
+    sized_sound wire (line wire) p refl e
+
+-- ---- The final frame consumes all remaining bytes.
+
+-- The executable terminal test is deliberately absent from the
+-- grammar's ending constructor. K09 exercises this implication.
+
+pub terminal_empty :
+    (rest : Bytes)
+    → terminal rest ≡ true
+    → rest ≡ []
+terminal_empty [] _ = refl
+terminal_empty (_ ∷ _) e =
+    absurd (true≢false (sym e))
+
+-- ---- Accumulated output and remaining frame budget
+
+abbrev Collected :
+    ℕ → Bytes → Bytes → Bytes → Type 0
+Collected fuel wire out answer =
+    (body : Bytes)
+    × Chunks fuel wire body
+    × (answer ≡ out ++ body)
+    × (length answer ≤ 1048576)
+
+abbrev Sound :
+    ℕ → Continue → Type 0
+Sound fuel next =
+    (wire out answer : Bytes)
+    → next wire out ≡ Some answer
+    → Collected fuel wire out answer
+
+consume_sound :
+    (fuel : ℕ) (next : Continue)
+    → Sound fuel next
+    → (wire out part rest answer : Bytes)
+    → Frame wire part rest
+    → consume next out part rest ≡ Some answer
+    → Collected (suc fuel) wire out answer
+consume_sound fuel next _ wire out [] rest answer frame e =
+    let nil : Bytes = [] in
+    let bound = leb (length out + length nil) 1048576 in
+    let final = cond (terminal rest) (Some out) None in
+    let first = gate bound final answer e in
+    let second =
+        gate (terminal rest) (Some out) answer first.1 in
+    let ended = terminal_empty rest second.0 in
+    let exact = some-injective out answer second.1 in
+    let last : Frame wire [] [] =
+        subst (Frame wire []) ended frame in
+    let fits : length out + length nil ≤ 1048576 =
+        (leb-eq-true_iff
+          (length out + length nil) 1048576).0 first.0 in
+    let limited : length out ≤ 1048576 =
+        omega only fits in
+    ([],
+     ending fuel wire last,
+     sym exact ∙ sym (append-nil out),
+     subst (λ xs. length xs ≤ 1048576) exact limited)
+consume_sound fuel next ih wire out (b ∷ bs) rest answer frame e =
+    let part = b ∷ bs in
+    let later = next rest (out ++ part) in
+    let hit =
+        gate (leb (length out + length part) 1048576)
+          later answer e in
+    let tail = ih rest (out ++ part) answer hit.1 in
+    let positive : 0 < length part = omega in
+    (part ++ tail.0,
+     adding fuel wire part rest tail.0 frame positive tail.1,
+     tail.2 ∙ append_assoc out part tail.0,
+     tail.3)
+
+advance_sound :
+    (fuel : ℕ) (next : Continue)
+    → Sound fuel next
+    → (wire out answer : Bytes)
+    → (candidate : Option (Bytes × Bytes))
+    → piece wire ≡ candidate
+    → advance next out candidate ≡ Some answer
+    → Collected (suc fuel) wire out answer
+advance_sound _ _ _ _ _ answer None _ e =
+    absurd (none-ne-some answer e)
+advance_sound fuel next ih wire out answer (Some p) parsed e =
+    consume_sound fuel next ih wire out p.0 p.1 answer
+      (piece_sound wire p parsed) e
+
+run_sound :
+    (fuel : ℕ) (wire out answer : Bytes)
+    → run_chunks fuel wire out ≡ Some answer
+    → Collected fuel wire out answer
+run_sound zero _ _ answer e =
+    absurd (none-ne-some answer e)
+run_sound (suc fuel) wire out answer e =
+    advance_sound fuel
+      (λ rest acc. run_chunks fuel rest acc)
+      (λ rest acc result ok. run_sound fuel rest acc result ok)
+      wire out answer (piece wire) refl e
+
+-- ---- Public decoder theorem
+
+pub decode_sound :
+    (wire body : Bytes)
+    → decode wire ≡ Some body
+    → Chunks 4097 wire body
+      × (length body ≤ 1048576)
+decode_sound wire body e =
+    let witness = run_sound 4097 wire [] body e in
+    (subst (Chunks 4097 wire) (sym witness.2) witness.1,
+     witness.3)

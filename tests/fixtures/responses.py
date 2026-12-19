@@ -2,10 +2,6 @@
 """Audit the Rattle response fixtures independently.
 
 Run from the repository root with python3 -B tests/fixtures/responses.py.
-
-The chunk decoder checks expectations for the subsequent chunked
-implementation. The current Rattle parser recognizes chunked heads
-and rejects ordinary chunked bodies.
 """
 
 import ast
@@ -85,26 +81,8 @@ def head(raw):
     return None
 
 
-def complete(h, clean):
-    if h is None:
-        return False
-
-    code, _, _, mode, body = h
-
-    if len(body) > CAP or (code == 205 and body):
-        return False
-
-    if code in (204, 304):
-        return not body
-
-    if mode is None:
-        return clean
-
-    return mode == len(body)
-
-
 def chunks(raw):
-    """Independent expectation oracle for the future chunked module."""
+    """Use regular expressions and Python integers for the chunk oracle."""
 
     out = bytearray()
     pos = 0
@@ -133,44 +111,61 @@ def chunks(raw):
     return None
 
 
+def complete(h, clean):
+    """Return the actual payload, including b'' on empty success."""
+    if h is None:
+        return None
+
+    code, _, _, mode, wire = h
+
+    if code in (204, 304):
+        return b"" if not wire else None
+
+    if mode == "chunked":
+        body = chunks(wire)
+    elif mode is None:
+        body = wire if clean else None
+    else:
+        body = wire if mode == len(wire) else None
+
+    if body is None or len(body) > CAP or (code == 205 and body):
+        return None
+
+    return body
+
+
 def case(kind, raw, *args):
     h = head(raw)
-
     strict = complete(h, False)
     clean = complete(h, True)
 
     if kind == "bad_head":
         return h is None
-
     if h is None:
         return False
 
-    code, why, fields, mode, body = h
+    code, _, _, mode, wire = h
 
     if kind == "fixed":
-        return strict and clean and h == args
+        return h == args and strict == clean == wire
 
     if kind == "bare":
-        return strict and clean and h == (*args, None, b"")
+        return h == (*args, None, b"") and strict == clean == b""
 
     if kind == "metadata":
-        return strict and clean and code == 304 and mode == "chunked"
+        return code == 304 and mode == "chunked" and strict == clean == b""
 
     if kind == "closed":
-        return clean and not strict and (code, body) == args
+        return mode is None and strict is None and (code, clean) == args
 
     if kind == "bad_body":
-        return not clean and not strict and mode != "chunked"
+        return mode != "chunked" and clean is None and strict is None
 
-    if kind in ("chunk", "bad_chunk"):
-        expected = args[0] if kind == "chunk" else None
+    if kind == "chunk":
+        return mode == "chunked" and strict == clean == args[0]
 
-        return (
-            mode == "chunked"
-            and not clean
-            and not strict
-            and chunks(body) == expected
-        )
+    if kind == "bad_chunk":
+        return mode == "chunked" and clean is None and strict is None
 
     return False
 
@@ -202,7 +197,7 @@ def check():
 
         seen.add(args[0])
 
-    if len(seen) != 75:
+    if len(seen) != 100:
         raise ValueError(len(seen))
 
     start = b"HTTP/1.1 204 OK\r\n"
@@ -216,10 +211,37 @@ def check():
         )
 
         for raw in rows:
-            if complete(head(raw), True) != (d <= 0):
+            if (complete(head(raw), True) is not None) != (d <= 0):
                 raise ValueError((d, len(raw)))
 
-    print(f"PASS {len(seen)} distinct literal cases and 12 boundary checks")
+    prefix = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+    last = b"0\r\n\r\n"
+
+    for d in (-1, 0, 1):
+        count = 4096 + d
+        n = CAP + d
+        second = n - 524288
+
+        samples = (
+            (b"1\r\nx\r\n" * count + last, b"x" * count),
+            (b"%x\r\n" % n + b"x" * n + b"\r\n" + last, b"x" * n),
+            (b"80000\r\n" + b"a" * 524288 + b"\r\n"
+             + b"%x\r\n" % second + b"b" * second + b"\r\n" + last,
+             b"a" * 524288 + b"b" * second),
+        )
+
+        for wire, expected in samples:
+            h = head(prefix + wire)
+
+            if h is None or h[3] != "chunked":
+                raise ValueError("boundary rejected at head")
+
+            want = expected if d <= 0 else None
+
+            if any(complete(h, clean) != want for clean in (False, True)):
+                raise ValueError((d, len(wire)))
+
+    print(f"PASS {len(seen)} distinct literal cases and 21 boundary checks")
 
 
 if __name__ == "__main__":
