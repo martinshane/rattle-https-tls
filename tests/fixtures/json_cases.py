@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Independent bounded JSON oracle and Rattle atom and string fixture audit.
+"""Independent bounded JSON oracle and Rattle atom, string and tape fixture audit.
 
 Run from the repository root:
 
@@ -182,6 +182,122 @@ def string_result(raw):
         return ("bad",)
 
     return ("string", value.encode("utf-8"))
+
+
+def lexical_rows(raw):
+    """Recognize tokens only. The offsets are measured in bytes."""
+
+    if len(raw) > CAP:
+        raise ValueError("input")
+
+    text = raw.decode("utf-8", "strict")
+    decoder = json.JSONDecoder(
+        strict=True,
+        parse_int=Number,
+        parse_float=Number,
+        parse_constant=forbidden,
+    )
+
+    spaces = " \t\r\n"
+    marks = "{}[]:,"
+    delimiters = spaces + marks + '"'
+    i = offset = 0
+    rows = []
+
+    while i < len(text):
+        c = text[i]
+
+        if c in spaces:
+            i += 1
+            offset += 1
+            continue
+
+        if len(rows) == 65536:
+            raise ValueError("tokens")
+
+        if c in marks:
+            j, tag = i + 1, c
+        else:
+            value, j = decoder.raw_decode(text, i)
+
+            if type(value) is str:
+                value.encode("utf-8", "strict")
+                tag = "s"
+            else:
+                if j < len(text) and text[j] not in delimiters:
+                    raise ValueError("atom delimiter")
+
+                if type(value) is Number:
+                    tag = "#"
+                elif value is None:
+                    tag = "n"
+                elif type(value) is bool:
+                    tag = "t" if value else "f"
+                else:
+                    raise AssertionError("unexpected container")
+
+        end = offset + len(text[i:j].encode("utf-8"))
+
+        if tag == "s" and end - offset > 262146:
+            raise ValueError("string")
+
+        rows.append((tag, offset, end))
+        i, offset = j, end
+
+    return rows
+
+
+def lexical(raw):
+    """Catalog offsets are compact bytes only for the small literal cases."""
+    try:
+        rows = lexical_rows(raw)
+    except ValueError:
+        return ("bad",)
+
+    return (
+        "tape",
+        "".join(t for t, _, _ in rows).encode("ascii"),
+        bytes(a for _, a, _ in rows),
+        bytes(b for _, _, b in rows),
+    )
+
+
+def tape_boundaries():
+    count = 0
+
+    for limit, build in [
+        (65536, lambda n: b"," * n + b" \r\n"),
+        (CAP, lambda n: b" " * (n - 1) + b"0"),
+        (1024, lambda n: b"7" * n),
+        (262144, lambda n: b'"' + b"a" * n + b'"'),
+    ]:
+        for n in (limit - 1, limit, limit + 1):
+            raw = build(n)
+
+            try:
+                rows = lexical_rows(raw)
+            except ValueError:
+                if n <= limit:
+                    raise
+            else:
+                if n > limit:
+                    raise AssertionError(("accepted over limit", limit, n))
+
+                if limit == 65536:
+                    want = (n, (",", n - 1, n))
+                elif limit == CAP:
+                    want = (1, ("#", n - 1, n))
+                elif limit == 1024:
+                    want = (1, ("#", 0, n))
+                else:
+                    want = (1, ("s", 0, n + 2))
+
+                if (len(rows), rows[-1]) != want:
+                    raise AssertionError((limit, n, want))
+
+            count += 1
+
+    print("JSON tape boundaries PASS", count)
 
 
 def catalog(lines, oracle):
@@ -416,6 +532,36 @@ def main():
     lines += (HERE / "json_strings.txt").read_text().splitlines()
 
     suite(lines, atoms, strings, checkout)
+
+    tapes = read(SOURCE.with_name("tape_tests.rt"), "TAPE", lexical)
+    passed = sum(v[0] == "tape" for v in tapes.values())
+
+    if (len(tapes), passed) != (80, 44):
+        raise AssertionError((len(tapes), passed))
+
+    print("JSON tape catalog PASS 80 cases, 44 tokenized, 36 rejected")
+
+    n_ok = 0
+
+    for line in lines:
+        name, _, text = line.split()
+        raw = b"" if text == "-" else bytes.fromhex(text)
+        ok = tapes[raw][0] == "tape"
+
+        want = accepted(raw) or name in (
+            "n_single_space.json", "n_structure_no_data.json",
+        )
+
+        if ok != want:
+            raise AssertionError(("tape", name))
+
+        n_ok += ok
+
+    if n_ok != 24:
+        raise AssertionError(n_ok)
+
+    print("JSONTestSuite tape PASS 44 complete inputs, 24 tokenized, 20 rejected")
+    tape_boundaries()
     boundaries()
 
     print("JSONTestSuite revision", REVISION)

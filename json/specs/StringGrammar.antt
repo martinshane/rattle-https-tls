@@ -147,7 +147,7 @@ empty_sound (_ ∷ _) e =
 -- AtomGrammar's byte classes are public. Its scanning proofs
 -- remain private and unchanged.
 
-either_true :
+pub either_true :
     {A B : Type 0}
     → (x y : Bool)
     → (x ≡ true → A)
@@ -159,7 +159,7 @@ either_true true _ first _ _ =
 either_true false _ _ second ok =
     inr (second ok)
 
-space_sound :
+pub space_sound :
     (b : ℕ)
     → white b ≡ true
     → Space b
@@ -177,7 +177,7 @@ space_sound b ok =
         (eqb-eq-true_iff b 13).0)
       ok
 
-abbrev Padding :
+abbrev pub Padding :
     Bytes → Bytes → Type 0
 Padding input rest =
     (front : Bytes)
@@ -198,7 +198,7 @@ padding_step b bs later ih true e =
 padding_step _ _ _ _ false _ =
     ([], tt, refl)
 
-padding :
+pub padding :
     (xs : Bytes)
     → Padding xs (left xs)
 padding [] = ([], tt, refl)
@@ -206,7 +206,7 @@ padding (b ∷ bs) =
     padding_step b bs (left bs)
       (padding bs) (white b) refl
 
-only_spaces :
+pub only_spaces :
     (xs : Bytes)
     → empty (left xs) ≡ true
     → All Space xs

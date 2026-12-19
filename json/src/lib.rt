@@ -17,6 +17,7 @@ mod scan;
 mod number;
 mod unicode;
 mod strings;
+mod tape;
 
 #[cfg(test)]
 mod tests;
@@ -24,7 +25,11 @@ mod tests;
 #[cfg(test)]
 mod string_tests;
 
+#[cfg(test)]
+mod tape_tests;
+
 pub use strings::parse_string;
+pub use tape::{Kind, Token, lex};
 
 use std::marker::Model;
 

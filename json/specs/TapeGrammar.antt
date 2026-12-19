@@ -1,0 +1,444 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Independent lexical grammar. The productions below use the previous
+-- primitive and string relations. They do not call a scanner or decoder.
+
+from Prim.Native.Nat use suc, zero
+
+from Rattle.json.specs use
+    Bytes, Atom, empty, white, left, classify
+
+from Rattle.json.specs.AtomGrammar use
+    All, Space, Lexeme, classify_sound
+
+from Rattle.json.specs.Strings use width, content
+
+from Rattle.json.specs.StringGrammar use
+    Content, content_sound, padding, only_spaces, either_true, space_sound
+
+from Rattle.json.specs.Tape use
+    Kind, Mark, Text, Primitive, Token, Tokens, Piece, Located,
+    punct, stop, tail, primitive, bare, validated, seal, quoted, marked, one,
+    position, locate, located, Continue, advance, turn, run, lex
+
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, [], cond, drop, eqb, false, leb, length,
+    ltb, refl, take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌++◌, ◌∷◌, ◌+◌, ◌-◌, ◌≡◌, ◌<◌, ◌≤◌
+
+from native.Bool use eqb-eq-true_iff, leb-eq-true_iff, ltb-eq-true_iff
+from native.List use length-append, take_left, take-append-drop
+
+from std.Bool use and-eq-true_iff
+from std.List use append-nil, append_assoc
+from std.Logic use ◌⊎◌
+from std.Option use none-ne-some, some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Source grammar
+
+abbrev pub Punctuation : ℕ → Type 0
+Punctuation b =
+    ((b ≡ 123) ⊎ (b ≡ 125))
+    ⊎ (((b ≡ 91) ⊎ (b ≡ 93)) ⊎ ((b ≡ 58) ⊎ (b ≡ 44)))
+
+-- A bare atom cannot be split into adjacent bare atoms.
+
+abbrev pub Boundary : Bytes → Type 0
+Boundary [] = Unit {0}
+Boundary (b ∷ _) = Space b ⊎ (Punctuation b ⊎ (b ≡ 34))
+
+-- The indices describe the complete remaining source before and
+-- after the token. Each constructor consumes its exact spelling.
+
+pub data Reads : Bytes → Kind → Bytes → Type 0 where
+  punctuation_token :
+      (b : ℕ) (rest : Bytes)
+      → Punctuation b
+      → Reads (b ∷ rest) (Mark b) rest
+
+  primitive_token :
+      (raw rest : Bytes) (a : Atom)
+      → Lexeme raw a
+      → Boundary rest
+      → Reads (raw ++ rest) (Primitive a) rest
+
+  string_token :
+      (raw decoded rest : Bytes)
+      → Content raw decoded
+      → Reads (34 ∷ (raw ++ (34 ∷ rest))) (Text raw) rest
+
+-- Both offsets are absolute byte positions in the original source.
+-- text starts at this token. rest starts immediately after it.
+
+abbrev pub Span : ℕ → Bytes → Bytes → Token → Type 0
+Span total text rest t =
+    (t.start + length text ≡ total)
+    × (t.end + length rest ≡ total)
+    × (t.start < t.end)
+    × (t.end ≤ total)
+
+-- Covers permits only JSON whitespace between consecutive tokens
+-- and after the final token. The source is exhausted exactly.
+
+pub data Covers : ℕ → Bytes → Tokens → Type 0 where
+  trailing :
+      (total : ℕ) (xs : Bytes)
+      → All Space xs
+      → Covers total xs []
+
+  another :
+      (total : ℕ) (xs ws text rest : Bytes)
+      (t : Token) (ts : Tokens)
+      → All Space ws
+      → xs ≡ ws ++ text
+      → Reads text t.kind rest
+      → Span total text rest t
+      → Covers total rest ts
+      → Covers total xs (t ∷ ts)
+
+abbrev pub Accepts : Bytes → Tokens → Type 0
+Accepts input tokens =
+    Covers (length input) input tokens
+    × (length input ≤ 1048576)
+    × (length tokens ≤ 65536)
+
+-- ---- Boolean guards
+
+gate :
+    {A : Type 0}
+    → (test : Bool) (candidate : Option A) (answer : A)
+    → cond test candidate None ≡ Some answer
+    → (test ≡ true) × (candidate ≡ Some answer)
+gate true _ _ e = (refl, e)
+gate false _ answer e =
+    absurd (none-ne-some answer e)
+
+two_bytes :
+    (b x y : ℕ)
+    → (eqb b x || eqb b y) ≡ true
+    → (b ≡ x) ⊎ (b ≡ y)
+two_bytes b x y ok =
+    either_true (eqb b x) (eqb b y)
+      (eqb-eq-true_iff b x).0
+      (eqb-eq-true_iff b y).0 ok
+
+punct_sound :
+    (b : ℕ)
+    → punct b ≡ true
+    → Punctuation b
+punct_sound b ok =
+    let brackets = eqb b 91 || eqb b 93 in
+    let separators = eqb b 58 || eqb b 44 in
+    either_true
+      (eqb b 123 || eqb b 125)
+      (brackets || separators)
+      (two_bytes b 123 125)
+      (either_true brackets separators
+        (two_bytes b 91 93) (two_bytes b 58 44)) ok
+
+stop_sound :
+    (b : ℕ) (bs : Bytes)
+    → stop b ≡ true
+    → Boundary (b ∷ bs)
+stop_sound b bs ok =
+    either_true (white b) (punct b || eqb b 34)
+      (space_sound b)
+      (either_true (punct b) (eqb b 34)
+        (punct_sound b) (eqb-eq-true_iff b 34).0) ok
+
+-- ---- Bare-atom boundary and exact spelling
+
+abbrev Cut : Bytes → Bytes → Type 0
+Cut xs rest =
+    (front : Bytes)
+    × (xs ≡ front ++ rest)
+    × Boundary rest
+
+cut_step :
+    (b : ℕ) (bs later : Bytes)
+    → Cut bs later
+    → (hit : Bool)
+    → stop b ≡ hit
+    → Cut (b ∷ bs) (cond hit (b ∷ bs) later)
+cut_step b bs _ _ true e =
+    ([], refl, stop_sound b bs e)
+cut_step b _ _ ih false _ =
+    (b ∷ ih.0, ap (λ xs. b ∷ xs) ih.1, ih.2)
+
+cut_sound :
+    (xs : Bytes)
+    → Cut xs (tail xs)
+cut_sound [] = ([], refl, tt)
+cut_sound (b ∷ bs) =
+    cut_step b bs (tail bs)
+      (cut_sound bs) (stop b) refl
+
+abbrev ReadPiece : Bytes → Piece → Type 0
+ReadPiece xs p = Reads xs p.0 p.1
+
+primitive_sound :
+    (xs raw rest : Bytes) (candidate : Option Atom) (p : Piece)
+    → xs ≡ raw ++ rest
+    → Boundary rest
+    → classify raw ≡ candidate
+    → primitive rest candidate ≡ Some p
+    → ReadPiece xs p
+primitive_sound _ _ _ None p _ _ _ e =
+    absurd (none-ne-some p e)
+primitive_sound xs raw rest (Some a) p split boundary parsed e =
+    let pair : Piece = (Primitive a, rest) in
+    let form =
+        primitive_token raw rest a
+          (classify_sound raw a parsed) boundary in
+    let exact : ReadPiece xs pair =
+        subst (λ ys. Reads ys (Primitive a) rest)
+          (sym split) form in
+    subst (ReadPiece xs)
+      (some-injective pair p e) exact
+
+bare_sound :
+    (xs : Bytes) (p : Piece)
+    → bare xs ≡ Some p
+    → ReadPiece xs p
+bare_sound xs p e =
+    let rest = tail xs in
+    let part = cut_sound xs in
+    let n = length xs - length rest in
+    let raw = take n xs in
+    let size : n ≡ length part.0 =
+        omega only (ap length part.1, length-append part.0 rest) in
+    let prefix : raw ≡ part.0 =
+        ap (λ k. take k xs) size
+          ∙ ap (take (length part.0)) part.1
+          ∙ take_left part.0 rest in
+    let exact : xs ≡ raw ++ rest =
+        part.1 ∙ ap (λ ds. ds ++ rest) (sym prefix) in
+    let hit =
+        gate (leb (length rest) (length xs))
+          (primitive rest (classify raw)) p e in
+    primitive_sound xs raw rest (classify raw) p
+      exact part.2 refl hit.1
+
+-- ---- Quoted strings
+
+validated_sound :
+    (raw rest : Bytes) (candidate : Option Bytes) (p : Piece)
+    → content raw ≡ candidate
+    → validated raw rest candidate ≡ Some p
+    → ReadPiece (34 ∷ (raw ++ (34 ∷ rest))) p
+validated_sound _ _ None p _ e =
+    absurd (none-ne-some p e)
+validated_sound raw rest (Some decoded) p parsed e =
+    let pair : Piece = (Text raw, rest) in
+    subst (ReadPiece (34 ∷ (raw ++ (34 ∷ rest))))
+      (some-injective pair p e)
+      (string_token raw decoded rest
+        (content_sound raw decoded parsed))
+
+seal_sound :
+    (raw ending : Bytes) (p : Piece)
+    → seal raw ending ≡ Some p
+    → ReadPiece (34 ∷ (raw ++ ending)) p
+seal_sound _ [] p e =
+    absurd (none-ne-some p e)
+seal_sound raw (b ∷ rest) p e =
+    let hit =
+        gate (eqb b 34)
+          (validated raw rest (content raw)) p e in
+    let quote = (eqb-eq-true_iff b 34).0 hit.0 in
+    subst (λ x. ReadPiece (34 ∷ (raw ++ (x ∷ rest))) p)
+      (sym quote)
+      (validated_sound raw rest (content raw) p refl hit.1)
+
+quoted_sound :
+    (xs : Bytes) (p : Piece)
+    → quoted xs ≡ Some p
+    → ReadPiece (34 ∷ xs) p
+quoted_sound xs p e =
+    let n = width xs in
+    subst (λ ys. ReadPiece (34 ∷ ys) p)
+      (take-append-drop n xs)
+      (seal_sound (take n xs) (drop n xs) p e)
+
+-- ---- Dispatch
+
+other_sound :
+    (b : ℕ) (bs : Bytes) (p : Piece)
+    → (hit : Bool)
+    → eqb b 34 ≡ hit
+    → cond hit (quoted bs) (bare (b ∷ bs)) ≡ Some p
+    → ReadPiece (b ∷ bs) p
+other_sound b bs p true test e =
+    subst (λ x. ReadPiece (x ∷ bs) p)
+      (sym ((eqb-eq-true_iff b 34).0 test))
+      (quoted_sound bs p e)
+other_sound b bs p false _ e =
+    bare_sound (b ∷ bs) p e
+
+one_step :
+    (b : ℕ) (bs : Bytes) (p : Piece)
+    → (hit : Bool)
+    → punct b ≡ hit
+    → cond hit (Some (marked b bs))
+        (cond (eqb b 34) (quoted bs) (bare (b ∷ bs))) ≡ Some p
+    → ReadPiece (b ∷ bs) p
+one_step b bs p true test e =
+    let pair : Piece = (Mark b, bs) in
+    subst (ReadPiece (b ∷ bs))
+      (some-injective pair p e)
+      (punctuation_token b bs (punct_sound b test))
+one_step b bs p false _ e =
+    other_sound b bs p (eqb b 34) refl e
+
+pub one_sound :
+    (text : Bytes) (p : Piece)
+    → one text ≡ Some p
+    → ReadPiece text p
+one_sound [] p e =
+    absurd (none-ne-some p e)
+one_sound (b ∷ bs) p e =
+    one_step b bs p (punct b) refl e
+
+-- ---- Source offsets
+
+abbrev Placed : ℕ → Bytes → Located → Type 0
+Placed total text p =
+    Reads text p.0.kind p.1 × Span total text p.1 p.0
+
+-- L14 changes the exclusive end to the start in both executable
+-- definitions. The independent second addition must still be exact.
+
+pub position_sound :
+    (total : ℕ) (text : Bytes) (q : Piece)
+    → length text ≤ total
+    → length q.1 < length text
+    → Span total text q.1 (position total text q)
+position_sound total text q fits shrinks =
+    (omega only fits,
+     omega only (fits, shrinks),
+     omega only (fits, shrinks),
+     omega only (fits, shrinks))
+
+locate_sound :
+    (total : ℕ) (text : Bytes)
+    (candidate : Option Piece) (p : Located)
+    → one text ≡ candidate
+    → locate total text candidate ≡ Some p
+    → Placed total text p
+locate_sound _ _ None p _ e =
+    absurd (none-ne-some p e)
+locate_sound total text (Some q) p parsed e =
+    let fits = leb (length text) total in
+    let shrinks = ltb (length q.1) (length text) in
+    let result : Located = (position total text q, q.1) in
+    let hit =
+        gate (fits && shrinks) (Some result) p e in
+    let tests = (and-eq-true_iff fits shrinks).0 hit.0 in
+    let span =
+        position_sound total text q
+          ((leb-eq-true_iff (length text) total).0 tests.0)
+          ((ltb-eq-true_iff (length q.1) (length text)).0 tests.1) in
+    let exact : Placed total text result =
+        (one_sound text q parsed, span) in
+    subst (Placed total text)
+      (some-injective result p hit.1) exact
+
+pub located_sound :
+    (total : ℕ) (text : Bytes) (p : Located)
+    → located total text ≡ Some p
+    → Placed total text p
+located_sound total text p e =
+    locate_sound total text (one text) p refl e
+
+-- ---- Sequence proof, adapted from response/specs/ChunkGrammar.antt
+
+abbrev Collected : ℕ → ℕ → Bytes → Tokens → Tokens → Type 0
+Collected fuel total xs out answer =
+    (more : Tokens)
+    × Covers total xs more
+    × (answer ≡ out ++ more)
+    × (length more < fuel)
+
+abbrev Sound : ℕ → ℕ → Continue → Type 0
+Sound fuel total next =
+    (xs : Bytes) (out answer : Tokens)
+    → next xs out ≡ Some answer
+    → Collected fuel total xs out answer
+
+advance_sound :
+    (fuel total : ℕ) (next : Continue)
+    → Sound fuel total next
+    → (xs : Bytes) (out answer : Tokens) (candidate : Option Located)
+    → located total (left xs) ≡ candidate
+    → advance next out candidate ≡ Some answer
+    → Collected (suc fuel) total xs out answer
+advance_sound _ _ _ _ _ _ answer None _ e =
+    absurd (none-ne-some answer e)
+advance_sound fuel total next ih xs out answer (Some p) parsed e =
+    let lead = padding xs in
+    let piece = located_sound total (left xs) p parsed in
+    let later = ih p.1 (out ++ [ p.0 ]) answer e in
+    let bound : length (p.0 ∷ later.0) < suc fuel =
+        omega only later.3 in
+    (p.0 ∷ later.0,
+     another total xs lead.0 (left xs) p.1 p.0 later.0
+       lead.1 lead.2 piece.0 piece.1 later.1,
+     later.2 ∙ append_assoc out [ p.0 ] later.0,
+     bound)
+
+turn_case :
+    (fuel total : ℕ) (next : Continue)
+    → Sound fuel total next
+    → (xs : Bytes) (out answer : Tokens) (done : Bool)
+    → empty (left xs) ≡ done
+    → cond done (Some out)
+        (cond (leb 1 fuel)
+          (advance next out (located total (left xs))) None)
+        ≡ Some answer
+    → Collected (suc fuel) total xs out answer
+turn_case fuel total _ _ xs out answer true ended e =
+    let same = some-injective out answer e in
+    let nil : Tokens = [] in
+    let bound : length nil < suc fuel = omega in
+    ([],
+     trailing total xs (only_spaces xs ended),
+     sym same ∙ sym (append-nil out),
+     bound)
+turn_case fuel total next ih xs out answer false _ e =
+    let candidate = located total (left xs) in
+    let hit =
+        gate (leb 1 fuel)
+          (advance next out candidate) answer e in
+    advance_sound fuel total next ih xs out answer candidate refl hit.1
+
+run_sound :
+    (fuel total : ℕ) (xs : Bytes) (out answer : Tokens)
+    → run fuel total xs out ≡ Some answer
+    → Collected fuel total xs out answer
+run_sound zero _ _ _ answer e =
+    absurd (none-ne-some answer e)
+run_sound (suc fuel) total xs out answer e =
+    turn_case fuel total
+      (λ rest acc. run fuel total rest acc)
+      (λ rest acc result ok.
+          run_sound fuel total rest acc result ok)
+      xs out answer (empty (left xs)) refl e
+
+-- ---- Public lexical soundness theorem
+
+pub lex_sound :
+    (input : Bytes) (tokens : Tokens)
+    → lex input ≡ Some tokens
+    → Accepts input tokens
+lex_sound input tokens e =
+    let n = length input in
+    let hit =
+        gate (leb n 1048576)
+          (run (suc 65536) n input []) tokens e in
+    let part = run_sound (suc 65536) n input [] tokens hit.1 in
+    let count : length part.0 ≤ 65536 =
+        omega only part.3 in
+    (subst (Covers n input) (sym part.2) part.1,
+     (leb-eq-true_iff n 1048576).0 hit.0,
+     subst (λ ts. length ts ≤ 65536) (sym part.2) count)

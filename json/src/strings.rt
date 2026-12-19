@@ -41,7 +41,7 @@ fn closing(input: &[u8]) -> &[u8]
 
 /// Width of the candidate content following an opening quote.
 #[total]
-fn width(input: &[u8]) -> usize
+pub(crate) fn width(input: &[u8]) -> usize
     ensures exact { result ≡ model.width input.now }
     ensures fits { result ≤ length input.now }
 {
@@ -187,7 +187,7 @@ fn checked(raw: Vec<u8>) -> Option<String>
 
 /// Enforce the raw spelling bound before allocating the decoder output.
 #[total]
-fn content(raw: &[u8]) -> Option<String>
+pub(crate) fn content(raw: &[u8]) -> Option<String>
     ensures { result ≡ model.content raw.now }
 {
     if raw.len() > 262144 {

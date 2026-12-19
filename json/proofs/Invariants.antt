@@ -12,7 +12,11 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc
 from Rattle.json.specs.Unicode use hex_digits
 
+use Rattle.json.specs.Tape as tape
+
 from Rattle.json.crate.given use
+    tape-tail-given,
+    tape-walk-given,
     unicode-digits-given,
     scan-left-given,
     scan-digits-given,
@@ -59,6 +63,27 @@ unicode-digits = record {
   loop-b = λ now.
       hex_digits 0 now.args.input.now
         ≡ hex_digits now.n now.b-iterator;
+}
+
+-- Lexical tape. Whitespace consumes no token slots.
+
+abbrev pub tape-tail {𝓁} :
+    tape-tail-given {𝓁, _}
+tape-tail = record {
+  seek = λ now.
+      tape.tail now.args.input.now ≡ tape.tail now.rest.now;
+  seek-measure = λ now. length now.rest;
+}
+
+abbrev pub tape-walk {𝓁} :
+    tape-walk-given {𝓁, _}
+tape-walk = record {
+  build = λ now.
+      tape.run (suc now.args.slots) (length now.args.input.now)
+        now.args.input.now []
+      ≡ tape.run (suc now.left) (length now.args.input.now)
+          now.rest.now now.out;
+  build-measure = λ now. now.left;
 }
 
 -- A pending escape changes how the next quotation mark is read.

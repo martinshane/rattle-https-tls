@@ -1,0 +1,144 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Executable specification of the bounded JSON lexical tape.
+
+from Prim.Native.Nat use suc, zero
+
+from Rattle.json.specs use
+    Bytes, Atom, max_input, white, left, empty, classify
+
+from Rattle.json.specs.Strings use width, content
+
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [], cond, drop, eqb, leb,
+    length, ltb, take, ℕ, ◌&&◌, ◌||◌, ◌-◌, ◌++◌, ◌∷◌
+
+-- ---- Token models
+
+pub data Kind : Type 0 where
+  Mark : ℕ → Kind
+  Text : Bytes → Kind
+  Primitive : Atom → Kind
+
+pub record Token : Type 0 where
+  pub kind : Kind
+  pub start : ℕ
+  pub end : ℕ
+
+abbrev pub pack : Kind → ℕ → ℕ → Token
+pack k i j = record { kind = k; start = i; end = j }
+
+abbrev pub Tokens : Type 0
+Tokens = List Token
+
+abbrev pub Piece : Type 0
+Piece = Kind × Bytes
+
+abbrev pub Located : Type 0
+Located = Token × Bytes
+
+abbrev pub max_tokens : ℕ
+max_tokens = 65536
+
+-- ---- Bare atoms
+
+abbrev pub punct : ℕ → Bool
+punct b =
+    (eqb b 123 || eqb b 125)
+    || ((eqb b 91 || eqb b 93) || (eqb b 58 || eqb b 44))
+
+abbrev pub stop : ℕ → Bool
+stop b = white b || (punct b || eqb b 34)
+
+abbrev pub tail : Bytes → Bytes
+tail [] = []
+tail (b ∷ bs) = cond (stop b) (b ∷ bs) (tail bs)
+
+abbrev pub primitive : Bytes → Option Atom → Option Piece
+primitive _ None = None
+primitive rest (Some a) = Some (Primitive a, rest)
+
+abbrev pub bare : Bytes → Option Piece
+bare xs =
+    let rest = tail xs in
+    let raw = take (length xs - length rest) xs in
+    cond (leb (length rest) (length xs))
+      (primitive rest (classify raw))
+      None
+
+-- ---- Strings
+
+abbrev pub validated : Bytes → Bytes → Option Bytes → Option Piece
+validated _ _ None = None
+validated raw rest (Some _) = Some (Text raw, rest)
+
+abbrev pub seal : Bytes → Bytes → Option Piece
+seal _ [] = None
+seal raw (b ∷ rest) =
+    cond (eqb b 34) (validated raw rest (content raw)) None
+
+abbrev pub quoted : Bytes → Option Piece
+quoted xs =
+    let n = width xs in
+    seal (take n xs) (drop n xs)
+
+-- ---- One token and its absolute range
+
+abbrev pub marked : ℕ → Bytes → Piece
+marked b bs = (Mark b, bs)
+
+abbrev pub one : Bytes → Option Piece
+one [] = None
+one (b ∷ bs) =
+    cond (punct b)
+      (Some (marked b bs))
+      (cond (eqb b 34) (quoted bs) (bare (b ∷ bs)))
+
+abbrev pub position : ℕ → Bytes → Piece → Token
+position total text p =
+    pack p.0 (total - length text) (total - length p.1)
+
+abbrev pub locate : ℕ → Bytes → Option Piece → Option Located
+locate _ _ None = None
+locate total text (Some p) =
+    cond (leb (length text) total && ltb (length p.1) (length text))
+      (Some (position total text p, p.1))
+      None
+
+abbrev pub located : ℕ → Bytes → Option Located
+located total text = locate total text (one text)
+
+-- ---- Bounded token sequence
+
+-- The continuation receives the unprocessed suffix and the exact
+-- sequence of tokens already emitted.
+
+abbrev pub Continue : Type 0
+Continue = Bytes → Tokens → Option Tokens
+
+abbrev pub advance : Continue → Tokens → Option Located → Option Tokens
+advance _ _ None = None
+advance next out (Some p) =
+    next p.1 (out ++ [ p.0 ])
+
+-- Whitespace is free. The final iteration may recognize the end
+-- of input even when no token slots remain.
+
+abbrev pub turn : ℕ → ℕ → Continue → Bytes → Tokens → Option Tokens
+turn fuel total next text out =
+    cond (empty text)
+      (Some out)
+      (cond (leb 1 fuel)
+        (advance next out (located total text))
+        None)
+
+abbrev pub run : ℕ → ℕ → Bytes → Tokens → Option Tokens
+run zero _ _ _ = None
+run (suc fuel) total xs out =
+    turn fuel total (λ rest acc. run fuel total rest acc) (left xs) out
+
+abbrev pub lex : Bytes → Option Tokens
+lex input =
+    cond (leb (length input) max_input)
+      (run (suc max_tokens) (length input) input [])
+      None

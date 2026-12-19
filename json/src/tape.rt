@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Bounded lexical tokens. The container grammar is a separate pass.
+
+use crate::{Atom, classify, scan, strings};
+use std::marker::Model;
+
+ghost { from Prim.Native.Nat use suc };
+ghost { use Rattle.json.specs.Tape as model };
+
+/// Text borrows the validated spelling between the quotes.
+/// Primitive preserves the exact source spelling of a number.
+#[derive(Clone, Copy)]
+pub enum Kind<'a> {
+    Mark(u8),
+    Text(&'a [u8]),
+    Primitive(Atom<'a>),
+}
+
+impl<'a> Model for Kind<'a> {
+    ghost Value = { model.Kind };
+    ghost Mark = { model.Mark };
+    ghost Text = { λ raw. model.Text raw.now };
+    ghost Primitive = { model.Primitive };
+}
+
+/// Zero-based source byte range [start, end), including string quotes.
+#[derive(Clone, Copy)]
+pub struct Token<'a> {
+    pub kind: Kind<'a>,
+    pub start: usize,
+    pub end: usize,
+}
+
+impl<'a> Model for Token<'a> {
+    ghost Value = { model.Token };
+    ghost Token = { λ kind start end. model.pack kind start end };
+}
+
+#[total]
+fn punct(b: u8) -> bool
+    ensures { result ≡ model.punct b }
+{
+    (b == b'{' || b == b'}')
+        || ((b == b'[' || b == b']') || (b == b':' || b == b','))
+}
+
+#[total]
+fn stop(b: u8) -> bool
+    ensures { result ≡ model.stop b }
+{
+    scan::white(b) || (punct(b) || b == b'"')
+}
+
+/// A bare atom extends to the next lexical boundary.
+#[total]
+fn tail(input: &[u8]) -> &[u8]
+    ensures { result.now ≡ model.tail input.now }
+{
+    let mut rest = input;
+
+    'seek: loop {
+        let Some((b, later)) = rest.split_first() else {
+            return rest;
+        };
+
+        if stop(*b) {
+            return rest;
+        }
+
+        rest = later;
+    }
+}
+
+#[total]
+fn bare<'a>(input: &'a [u8]) -> Option<(Kind<'a>, &'a [u8])>
+    ensures {
+        elim result [
+          | Some p ↦ model.bare input.now ≡ Some (p.0, p.1.now)
+          | None ↦ model.bare input.now ≡ None
+        ]
+    }
+{
+    let rest = tail(input);
+
+    if rest.len() > input.len() {
+        return None;
+    }
+
+    let raw = input.split_at(input.len() - rest.len()).0;
+    let atom = classify(raw)?;
+
+    Some((Kind::Primitive(atom), rest))
+}
+
+/// The opening quote has already been consumed.
+/// Validate all escapes and UTF-8 before retaining the borrowed spelling.
+#[total]
+fn quoted<'a>(input: &'a [u8]) -> Option<(Kind<'a>, &'a [u8])>
+    ensures {
+        elim result [
+          | Some p ↦ model.quoted input.now ≡ Some (p.0, p.1.now)
+          | None ↦ model.quoted input.now ≡ None
+        ]
+    }
+{
+    let n = strings::width(input);
+    let (raw, ending) = input.split_at(n);
+    let (quote, rest) = ending.split_first()?;
+
+    if *quote != b'"' {
+        return None;
+    }
+
+    let _decoded = strings::content(raw)?;
+
+    Some((Kind::Text(raw), rest))
+}
+
+#[total]
+fn one<'a>(text: &'a [u8]) -> Option<(Kind<'a>, &'a [u8])>
+    ensures {
+        elim result [
+          | Some p ↦ model.one text.now ≡ Some (p.0, p.1.now)
+          | None ↦ model.one text.now ≡ None
+        ]
+    }
+{
+    let (b, later) = text.split_first()?;
+
+    if punct(*b) {
+        return Some((Kind::Mark(*b), later));
+    }
+
+    if *b == b'"' {
+        return quoted(later);
+    }
+
+    bare(text)
+}
+
+/// Subtractions are guarded using only the supplied slice lengths.
+#[total]
+fn located<'a>(
+    total: usize,
+    text: &'a [u8],
+) -> Option<(Token<'a>, &'a [u8])>
+    ensures {
+        elim result [
+          | Some p ↦ model.located total text.now ≡ Some (p.0, p.1.now)
+          | None ↦ model.located total text.now ≡ None
+        ]
+    }
+{
+    let (kind, rest) = one(text)?;
+
+    if text.len() > total || rest.len() >= text.len() {
+        return None;
+    }
+
+    let start = total - text.len();
+    let end = total - rest.len();
+
+    Some((Token { kind, start, end }, rest))
+}
+
+/// Adapted from response/src/chunks.rt. One slot per token and
+/// a final iteration for end-of-input after whitespace.
+#[total]
+fn walk<'a>(input: &'a [u8], slots: usize) -> Option<Vec<Token<'a>>>
+    ensures { result ≡ model.run (suc slots) (length input.now) input.now [] }
+{
+    let mut out = Vec::new();
+    let mut rest = input;
+    let mut left = slots;
+
+    'build: loop {
+        let text = scan::left(rest);
+
+        if scan::empty(text) {
+            return Some(out);
+        }
+
+        if left == 0 {
+            return None;
+        }
+
+        let (token, later) = located(input.len(), text)?;
+
+        out.push(token);
+        rest = later;
+        left -= 1;
+    }
+}
+
+/// Tokenize the complete input, including every structural byte.
+/// Empty input and whitespace alone produce an empty tape.
+/// A successful tape can still have invalid container syntax.
+#[total]
+pub fn lex<'a>(input: &'a [u8]) -> Option<Vec<Token<'a>>>
+    ensures { result ≡ model.lex input.now }
+{
+    if input.len() > 1048576 {
+        return None;
+    }
+
+    walk(input, 65536)
+}

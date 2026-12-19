@@ -22,7 +22,7 @@ pub fn same(left: &[u8], right: &[u8]) -> bool
 
 /// JSON whitespace is a four-byte set.
 #[total]
-fn white(b: u8) -> bool
+pub(crate) fn white(b: u8) -> bool
     ensures { result ≡ specs.white b }
 {
     (b == b' ' || b == b'\t') || (b == b'\n' || b == b'\r')

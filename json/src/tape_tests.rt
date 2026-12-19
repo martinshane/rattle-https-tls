@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! First 44 catalog cases are complete JSONTestSuite files.
+//! JSONTestSuite Copyright (c) 2016 Nicolas Seriot.
+//! See tests/fixtures/JSONTestSuite.LICENSE.
+
+use crate::{Atom, Kind, lex};
+
+fn tag(kind: Kind<'_>) -> u8 {
+    match kind {
+        Kind::Mark(b) => b,
+        Kind::Text(_) => b's',
+        Kind::Primitive(a) => match a {
+            Atom::Null => b'n',
+            Atom::Flag(value) => if value { b't' } else { b'f' },
+            Atom::Number(_) => b'#',
+        },
+    }
+}
+
+fn bad(raw: &[u8]) {
+    assert!(lex(raw).is_none());
+}
+
+// Compact offset columns apply only to the short catalog inputs.
+fn tape(raw: &[u8], tags: &[u8], starts: &[u8], ends: &[u8]) {
+    let tokens = lex(raw).unwrap();
+    let mut kinds = Vec::new();
+    let mut first = Vec::new();
+    let mut last = Vec::new();
+
+    for token in tokens.as_slice() {
+        assert!(token.start < token.end);
+        assert!(token.end <= raw.len());
+        assert!(token.start <= 255 && token.end <= 255);
+
+        kinds.push(tag(token.kind));
+        first.push(token.start as u8);
+        last.push(token.end as u8);
+    }
+
+    assert!(kinds.as_slice() == tags);
+    assert!(first.as_slice() == starts);
+    assert!(last.as_slice() == ends);
+}
+
+#[test]
+fn literal_catalog() {
+    // BEGIN JSON TAPE CATALOG
+
+    // Existing json_suite.txt, complete original bytes.
+    tape(b"false", b"f", b"\x00", b"\x05");
+    tape(b"42", b"#", b"\x00", b"\x02");
+    tape(b"-0.1", b"#", b"\x00", b"\x04");
+    tape(b"null", b"n", b"\x00", b"\x04");
+    tape(b"true", b"t", b"\x00", b"\x04");
+    tape(b" ", b"", b"", b"");
+    bad(b"2@");
+    tape(b"", b"", b"", b"");
+    bad(b"\xef\xbb\xbf");
+    tape(b"[0e+1]", b"[#]", b"\x00\x01\x05", b"\x01\x05\x06");
+    tape(b"[1E-2]", b"[#]", b"\x00\x01\x05", b"\x01\x05\x06");
+    tape(b"[123.456e78]", b"[#]", b"\x00\x01\x0b", b"\x01\x0b\x0c");
+    tape(b"[-0]", b"[#]", b"\x00\x01\x03", b"\x01\x03\x04");
+    tape(b"[ 4]", b"[#]", b"\x00\x02\x03", b"\x01\x03\x04");
+    bad(b"[+1]");
+    bad(b"[-01]");
+    bad(b"[0e+]");
+    bad(b"[1.]");
+    bad(b"[NaN]");
+    bad(b"[Infinity]");
+    bad(b"[nul]");
+    tape(b"[123123e100000]", b"[#]", b"\x00\x01\x0e", b"\x01\x0e\x0f");
+    tape(b"[123.456e-789]", b"[#]", b"\x00\x01\x0d", b"\x01\x0d\x0e");
+    tape(b"[100000000000000000000]", b"[#]", b"\x00\x01\x16", b"\x01\x16\x17");
+    bad(b"\xef\xbb\xbf{}");
+    bad(b"[\"\\ud800\"]");
+    bad(b"[\"\\uDFAA\"]");
+    tape(b"[\"\\uD801\\udc37\"]", b"[s]", b"\x00\x01\x0f", b"\x01\x0f\x10");
+
+    // Existing json_strings.txt, complete original bytes.
+    tape(b"\"asd\"", b"s", b"\x00", b"\x05");
+    tape(b"\"\"", b"s", b"\x00", b"\x02");
+    tape(b"\" \"", b"s", b"\x00", b"\x03");
+    tape(b"[\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"]", b"[s]", b"\x00\x01\x13", b"\x01\x13\x14");
+    tape(b"[\"\\\\n\"]", b"[s]", b"\x00\x01\x06", b"\x01\x06\x07");
+    tape(b"[\"\xf4\x8f\xbf\xbf\"]", b"[s]", b"\x00\x01\x07", b"\x01\x07\x08");
+    tape(b"[\"\x7f\"]", b"[s]", b"\x00\x01\x04", b"\x01\x04\x05");
+    tape(b"[\"\xe2\x82\xac\xf0\x9d\x84\x9e\"]", b"[s]", b"\x00\x01\x0a", b"\x01\x0a\x0b");
+    bad(b"\"");
+    bad(b"\"\"x");
+    bad(b"[\"\\x00\"]");
+    bad(b"[\"\\\"]");
+    bad(b"[\"\\a\"]");
+    bad(b"[\"a\x00a\"]");
+    bad(b"[\"new\x0aline\"]");
+    bad(b"[\"\xed\xa0\x80\"]");
+
+    // Locally authored cases. Some intentionally have invalid structure.
+    tape(b"\x09 \x0a\x0d", b"", b"", b"");
+    tape(b"{}[]:,", b"{}[]:,", b"\x00\x01\x02\x03\x04\x05", b"\x01\x02\x03\x04\x05\x06");
+    tape(b"{\"merged\":true}", b"{s:t}", b"\x00\x01\x09\x0a\x0e", b"\x01\x09\x0a\x0e\x0f");
+    tape(b"{\"mer\\u0067ed\":false}", b"{s:f}", b"\x00\x01\x0e\x0f\x14", b"\x01\x0e\x0f\x14\x15");
+    tape(b"{\"a\":1,\"\\u0061\":2}", b"{s:#,s:#}", b"\x00\x01\x04\x05\x06\x07\x0f\x10\x11", b"\x01\x04\x05\x06\x07\x0f\x10\x11\x12");
+    tape(b" \x09{\"\xe2\x82\xac\" : [true, -0.5e+2, null, \"\\u0041\"]} \x0a", b"{s:[t,#,n,s]}", b"\x02\x03\x09\x0b\x0c\x10\x12\x19\x1b\x1f\x21\x29\x2a", b"\x03\x08\x0a\x0c\x10\x11\x19\x1a\x1f\x20\x29\x2a\x2b");
+    tape(b"[\"\\\"\",\"\\\\\",\"[{}],:\"]", b"[s,s,s]", b"\x00\x01\x05\x06\x0a\x0b\x13", b"\x01\x05\x06\x0a\x0b\x13\x14");
+    tape(b"{\"k\":{\"merged\":false},\"merged\":true}", b"{s:{s:f},s:t}", b"\x00\x01\x04\x05\x06\x0e\x0f\x14\x15\x16\x1e\x1f\x23", b"\x01\x04\x05\x06\x0e\x0f\x14\x15\x16\x1e\x1f\x23\x24");
+    tape(b"{\"s\":\"\\uD800\\uDC00\",\"x\":\"\xf0\x9f\x98\x80\"}", b"{s:s,s:s}", b"\x00\x01\x04\x05\x13\x14\x17\x18\x1e", b"\x01\x04\x05\x13\x14\x17\x18\x1e\x1f");
+    tape(b"123:4", b"#:#", b"\x00\x03\x04", b"\x03\x04\x05");
+    tape(b"null{true}", b"n{t}", b"\x00\x04\x05\x09", b"\x04\x05\x09\x0a");
+    tape(b"1\"x\"2", b"#s#", b"\x00\x01\x04", b"\x01\x04\x05");
+    tape(b"\"x\"\"y\"", b"ss", b"\x00\x03", b"\x03\x06");
+    tape(b"[1,]", b"[#,]", b"\x00\x01\x02\x03", b"\x01\x02\x03\x04");
+    tape(b"{{", b"{{", b"\x00\x01", b"\x01\x02");
+    tape(b"]}", b"]}", b"\x00\x01", b"\x01\x02");
+    tape(b"true false", b"tf", b"\x00\x05", b"\x04\x0a");
+    tape(b" 0 1 ", b"##", b"\x01\x03", b"\x02\x04");
+    tape(b"0\x09-0\x0a3.10E-21\x0dnull", b"###n", b"\x00\x02\x05\x0e", b"\x01\x04\x0d\x12");
+    tape(b"[false,true,null,{},[]]", b"[f,t,n,{},[]]", b"\x00\x01\x06\x07\x0b\x0c\x10\x11\x12\x13\x14\x15\x16", b"\x01\x06\x07\x0b\x0c\x10\x11\x12\x13\x14\x15\x16\x17");
+
+    bad(b"01");
+    bad(b"truefalse");
+    bad(b"--2");
+    bad(b"1e,");
+    bad(b"[nulL]");
+    bad(b"\x0b[]");
+    bad(b"[1\x0c]");
+    bad(b"\xc2\xa0null");
+    bad(b"\xef\xbb\xbf{} ");
+    bad(b"\x80");
+    bad(b"/*x*/true");
+    bad(b"{\"a\":\"\\uDEAD\"}");
+    bad(b"\"a\\");
+    bad(b"[\"ok\", \"\\q\"]");
+    bad(b"[1;2]");
+    bad(b"{\"yes\":true}x");
+
+    // END JSON TAPE CATALOG
+}
+
+#[test]
+fn borrowed_payloads() {
+    let input = b"\"mer\\u0067ed\" -0.00E+007";
+    let tokens = lex(input).unwrap();
+    let (first, rest) = tokens.as_slice().split_first().unwrap();
+    let (second, after) = rest.split_first().unwrap();
+
+    assert!(after.is_empty());
+
+    match first.kind {
+        Kind::Text(raw) => assert!(raw == b"mer\\u0067ed"),
+        _ => assert!(false),
+    }
+
+    match second.kind {
+        Kind::Primitive(Atom::Number(raw)) => assert!(raw == b"-0.00E+007"),
+        _ => assert!(false),
+    }
+}
+
+fn commas(n: usize, ok: bool) {
+    let mut input = Vec::new();
+    input.extend_with_copies(b',', n);
+    input.extend_from_bytes(b" \r\n");
+
+    if ok {
+        let tokens = lex(input.as_slice()).unwrap();
+        assert!(tokens.len() == n);
+
+        let (last, _) = tokens.as_slice().split_last().unwrap();
+
+        assert!(last.end == n);
+        assert!(n > 0);
+        assert!(last.start == n - 1);
+        assert!(tag(last.kind) == b',');
+    } else {
+        bad(input.as_slice());
+    }
+}
+
+#[test]
+fn token_boundaries() {
+    commas(65535, true);
+    commas(65536, true);
+    commas(65537, false);
+}
+
+fn single(raw: &[u8], code: u8, start: usize) {
+    let tokens = lex(raw).unwrap();
+    let (token, rest) = tokens.as_slice().split_first().unwrap();
+
+    assert!(rest.is_empty());
+    assert!(tag(token.kind) == code);
+    assert!(token.start == start);
+    assert!(token.end == raw.len());
+}
+
+fn padded(spaces: usize, ok: bool) {
+    let mut input = Vec::new();
+    input.extend_with_copies(b' ', spaces);
+    input.push(b'0');
+
+    if ok {
+        single(input.as_slice(), b'#', spaces);
+    } else {
+        bad(input.as_slice());
+    }
+}
+
+#[test]
+fn input_boundaries() {
+    padded(1048574, true);
+    padded(1048575, true);
+    padded(1048576, false);
+}
+
+fn quoted(n: usize, ok: bool) {
+    let mut input = Vec::new();
+    input.push(b'"');
+    input.extend_with_copies(b'a', n);
+    input.push(b'"');
+
+    if ok {
+        single(input.as_slice(), b's', 0);
+    } else {
+        bad(input.as_slice());
+    }
+}
+
+#[test]
+fn spelling_boundaries() {
+    let mut digits = Vec::new();
+
+    digits.extend_with_copies(b'7', 1023);
+    single(digits.as_slice(), b'#', 0);
+
+    digits.push(b'7');
+    single(digits.as_slice(), b'#', 0);
+
+    digits.push(b'7');
+    bad(digits.as_slice());
+
+    quoted(262143, true);
+    quoted(262144, true);
+    quoted(262145, false);
+}

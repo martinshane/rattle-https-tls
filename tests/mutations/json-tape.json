@@ -1,0 +1,45 @@
+[
+  ["L01", [
+    ["json/src/tape.rt", "input.len() > 1048576", "input.len() > 1048577"]
+  ]],
+  ["L02", [
+    ["json/src/tape.rt", "walk(input, 65536)", "walk(input, 65535)"]
+  ]],
+  ["L03", [
+    ["json/src/tape.rt", "b == b':' || b == b','", "b == b';' || b == b','"]
+  ]],
+  ["L04", [
+    ["json/src/tape.rt", "scan::white(b) ||", "false ||"]
+  ]],
+  ["L05", [
+    ["json/src/tape.rt", "if stop(*b) {", "if !stop(*b) {"]
+  ]],
+  ["L06", [
+    ["json/src/tape.rt", "input.split_at(input.len() - rest.len()).0", "input.split_at(input.len() - rest.len()).1"]
+  ]],
+  ["L07", [
+    ["json/src/tape.rt", "if *quote != b'\"' {", "if *quote == b'\"' {"]
+  ]],
+  ["L08", [
+    ["json/src/tape.rt", "strings::content(raw)?", "strings::content(b\"\")?"]
+  ]],
+  ["L09", [
+    ["json/src/tape.rt", "Kind::Text(raw), rest", "Kind::Text(input), rest"]
+  ]],
+  ["L10", [
+    ["json/src/tape.rt", "Kind::Mark(*b), later", "Kind::Mark(b','), later"]
+  ]],
+  ["L11", [
+    ["json/src/tape.rt", "let start = total - text.len();", "let start = total - rest.len();"]
+  ]],
+  ["L12", [
+    ["json/src/tape.rt", "let text = scan::left(rest);", "let text = rest;"]
+  ]],
+  ["L13", [
+    ["json/src/tape.rt", "out.push(token);", "out.push(token);\n        out.push(token);"]
+  ]],
+  ["L14", [
+    ["json/src/tape.rt", "let end = total - rest.len();", "let end = total - text.len();"],
+    ["json/specs/Tape.antt", "pack p.0 (total - length text) (total - length p.1)", "pack p.0 (total - length text) (total - length text)"]
+  ]]
+]

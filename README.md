@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, while arrays and objects are not done yet. The demo programs are not done yet. Rattle itself is an unaudited research preview.
+> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, and so is a bounded tokenizer that splits a whole JSON text into exact source ranges; checking that arrays and objects are well formed, and key lookup, are not done yet. The demo programs are not done yet. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -29,7 +29,7 @@ The current scope assumes caller-supplied serialized JSON. JSON encoding and str
 | URL parsing (`https://` only, DNS hostnames, port, path, query) | **Proven** in Rattle, FFI-free (`url/`) |
 | GET and POST request construction (validated headers, bounded POST bodies) | **Proven** in Rattle, FFI-free (`request/`) |
 | HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | **Proven** in Rattle, FFI-free (`response/`) |
-| JSON parsing | **In progress:** non-string values (`null`, `true`, `false`, numbers) and strings (short and `\uXXXX` escapes) proven in Rattle, FFI-free (`json/`); arrays, objects and key lookup planned |
+| JSON parsing | **In progress:** non-string values (`null`, `true`, `false`, numbers) and strings (short and `\uXXXX` escapes) and a bounded tokenizer with exact source offsets proven in Rattle, FFI-free (`json/`); array/object structure and key lookup planned |
 | TLS 1.2, certificate and hostname validation | Trusted BearSSL 0.6 (sha256-pinned) and configuration; runtime-tested, not proven |
 | Socket I/O and TLS integration | Trusted C wrapper (`tls/c/`), one named axiom; runtime-tested, not proven |
 
@@ -326,6 +326,51 @@ What the compiler checked (same setup as above):
   script that checks the SHA-256 of every file it changes; they compiled
   and proved on the first build with no edits.
 
+### `json`: fourth piece, a bounded tokenizer (no structure check yet)
+
+`json::lex(&[u8]) -> Option<Vec<Token>>` splits a whole JSON text into
+tokens: the six punctuation bytes `{ } [ ] : ,`, strings (kept as their
+original, still-escaped spelling, after being fully validated), and
+`null`/`true`/`false`/numbers (kept as their exact spelling). Each token
+records its zero-based start and end byte offset in the input. Input is
+limited to 1,048,576 bytes and 65,536 tokens. A bare value must be
+followed by whitespace, punctuation, a quote or the end, so `01`,
+`truefalse` and `1e` are rejected. This step does **not** check structure:
+`1:2` and `[1,]` tokenize, and an empty or whitespace-only input gives an
+empty token list. The next piece rejects those.
+
+What the compiler checked (same setup as above):
+
+- **Exact result.** Each scanning step and the token loop return exactly
+  what the executable specification
+  ([`json/specs/Tape.antt`](json/specs/Tape.antt)) returns.
+- **Independent theorem** (`lex_sound` in
+  [`json/specs/TapeGrammar.antt`](json/specs/TapeGrammar.antt)): every
+  successful result accounts for every input byte as either JSON
+  whitespace or the spelling of one token, each token range is non-empty,
+  and its offsets are tied to the input by addition (the code uses
+  subtraction). It reuses the earlier atom and string theorems. Still
+  soundness only, and only lexical.
+- **Tests and mutations.** 16 JSON test functions passed (5 new).
+  Fourteen deliberate changes (L01–L14, [MUTATIONS.md](MUTATIONS.md))
+  were each rejected by a named goal, and the 35 earlier J/S/E changes
+  were rerun and rejected again. L14 makes every token zero-width in both
+  the code and the executable specification, so they still agree (the
+  input `true` would get range [0, 0) instead of [0, 4)); only the
+  independent `position_sound` caught it.
+- **Fixtures.** `json_cases.py` adds 80 tokenizer cases (44 accepted,
+  36 rejected), 12 boundary cases, and runs the complete bytes of all 44
+  pinned JSONTestSuite files through its own tokenizer model (24
+  tokenized, 20 rejected). Two of those (`n_single_space`,
+  `n_structure_no_data`) tokenize to an empty list but are invalid
+  documents; the document parser must reject them.
+- **How it was written.** Codex wrote the files in one round as a
+  hash-checked edit script. One line needed fixing before it compiled:
+  the struct model for `Token` had to name its fields
+  (`λ kind start end. model.pack kind start end`), which the compiler
+  reported at `json/src/tape.rt:29`. After that it proved on the first
+  build.
+
 ### `tls`: HTTPS transport (trusted C, conditional verdict)
 
 `tls::fetch(&Url, request, buffer)` sends request bytes to the URL's
@@ -443,7 +488,8 @@ and proof builds above check the implementation.
    validated caller-supplied headers and bounded POST bodies. Reject header
    injection and caller overrides of Host, Content-Length and Transfer-Encoding.
 4. Specify and prove a bounded JSON parser. *(in progress: non-string values and
-   strings with short and `\uXXXX` escapes done; arrays, objects and key lookup next)*
+   strings with short and `\uXXXX` escapes and a bounded tokenizer done; array/object
+   structure and key lookup next)*
 5. Demonstrate a public API request and automate independent proof checks.
    *(CI started: [GitHub Actions](.github/workflows/check.yml) rechecks the
    FFI-free crates from source with the public toolchain image on a free

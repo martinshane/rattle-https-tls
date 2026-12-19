@@ -439,3 +439,52 @@ E14 is the paired change: with code and executable specification
 changed the same way (D800 DC00 would become U+FFFF instead of U+10000),
 every exact-result goal still holds, and only the separate
 correspondence to upstream's UTF-16 formula fails.
+
+## JSON lexical tape — session 4
+
+The bounded lexical tape records every structural punctuation byte,
+validated string spelling and non-string primitive, together with its
+zero-based, half-open source byte range.
+
+The lexical entry point accepts at most 1048576 input bytes and 65536
+tokens. Whitespace consumes no token slots. Existing string and number
+spelling bounds continue to apply.
+
+Lexical success establishes token spelling and source correspondence.
+Container structure and the requirement for exactly one complete root
+value belong to the document parser.
+
+The independent `TapeGrammar.Covers` relation accounts for every
+source byte through token productions and JSON whitespace. Its `Span`
+predicate specifies absolute token boundaries by addition.
+
+Mutation definitions are in `tests/mutations/json-tape.json`.
+
+| ID | Change | Intended check | Result |
+|---|---|---|---|
+| L01 | Raise the complete-input limit by one | `tape-lex` exact result | Rejected: `tape-lex` returns |
+| L02 | Reduce the token budget to 65535 | `tape-lex` exact result | Rejected: `tape-lex` returns |
+| L03 | Recognize semicolon in place of colon | `tape-punct` exact result | Rejected: `tape-punct` returns |
+| L04 | Remove whitespace from bare-atom boundaries | `tape-stop` exact result | Rejected: `tape-stop` returns |
+| L05 | Invert the bare-atom stopping condition | `tape-tail` suffix invariant | Rejected: `tape-tail` returns-then-not-stop, seek-preserved |
+| L06 | Classify the remaining suffix instead of the scanned prefix | `tape-bare` exact result | Rejected: `tape-bare` returns-in_err-atom |
+| L07 | Invert the closing quotation-mark check | `tape-quoted` exact result | Rejected: `tape-quoted` returns-then-quote-eq34 |
+| L08 | Validate an empty string in place of the actual spelling | `tape-quoted` content validation | Rejected: `tape-quoted` returns |
+| L09 | Retain the entire suffix as a string payload | `tape-quoted` exact borrowed spelling | Rejected: `tape-quoted` returns |
+| L10 | Emit every punctuation token as a comma | `tape-one` exact token kind | Rejected: `tape-one` returns-then-punct |
+| L11 | Compute the starting offset from the ending suffix | `tape-located` exact offsets | Rejected: `tape-located` returns |
+| L12 | Omit whitespace skipping between tokens | `tape-walk` exact sequence | Rejected: `tape-walk` returns-then-left-eq0 |
+| L13 | Append each token twice | `tape-walk` loop preservation | Rejected: `tape-walk` build-preserved |
+| L14 | Coordinated change giving every token a zero-width range in code and executable specification | Independent `position_sound` in `TapeGrammar.antt` | Rejected only at `TapeGrammar.antt:319:6` and `320:6` (`position_sound`; omega counterexample total=1, text length 1, end=0) |
+
+L14 changes both executable offset calculations consistently. The
+independent grammar still requires the exclusive end offset plus the
+remaining source length to equal the total source length. It also
+requires every token range to have positive width.
+
+For example, the source `true` must produce a token spanning [0, 4).
+The coordinated mutation would produce [0, 0).
+
+The existing J, S and E mutation catalogs remain applicable; all 35 were
+rerun after this change and rejected again, with the baseline restored
+(rc 0) after each catalog.
