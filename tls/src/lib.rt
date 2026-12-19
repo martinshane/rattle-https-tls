@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! One synchronous HTTPS exchange.
+//!
+//! The trusted transport uses nonnegative counts for clean TLS closure.
+//! Negative statuses expose no response prefix through this adapter.
+//!
+//! The foreign contract permits arbitrary response bytes. The caller
+//! must parse them before relying on their HTTP structure.
+
+#![targets("x86_64-linux")]
+
+mod ffi;
+
+#[cfg(test)]
+mod tests;
+
+use url::Url;
+
+/// Interpret a signed count under the foreign upper-bound contract.
+///
+/// Adapted from this repository's ffi_smoke/src/lib.rt and
+/// anthropics/rattle rattle/library/std/tests/system/replies/src/lib.rt.
+#[total]
+fn prefix(count: i64, out: &[u8]) -> Option<&[u8]>
+    requires { count ≤ℤ pos (length out.now) }
+    ensures {
+        elim result [
+          None ↦ count <ℤ pos 0
+        | Some bytes ↦
+            (count ≡ pos (length bytes.now))
+            × (length bytes.now ≤ length out.now)
+            × (bytes.now ≡ take (length bytes.now) out.now)
+        ]
+    }
+{
+    if count < 0 {
+        return None;
+    }
+
+    Some(out.split_at(count as usize).0)
+}
+
+/// Send request bytes to the URL's host and effective port.
+///
+/// A nonnegative status exposes exactly that prefix of the final buffer.
+/// A negative status exposes no prefix, even if C received partial data.
+///
+/// The request should come from request::get or request::post using the
+/// same URL. This low-level adapter accepts any request byte slice.
+///
+/// The foreign implementation defines statuses -1 through -13.
+/// Status -14 is reserved for an invalid foreign return value.
+///
+/// See TRUST.md for the transport policy and assumptions.
+#[never_panics]
+pub fn fetch<'a>(
+    u: &Url<'_>,
+    request: &[u8],
+    out: &'a mut [u8],
+) -> (i64, Option<&'a [u8]>)
+    ensures size {
+        length out.new ≡ length out.old
+    }
+    ensures range {
+        pos 0 -ℤ pos 14 ≤ℤ result.0
+    }
+    ensures reported {
+        elim result.1 [
+          None ↦ result.0 <ℤ pos 0
+        | Some bytes ↦
+            (result.0 ≡ pos (length bytes.now))
+            × (length bytes.now ≤ length out.old)
+            × (bytes.now ≡ take (length bytes.now) out.new)
+        ]
+    }
+{
+    let host = u.host();
+    let port = u.port();
+
+    if host.len() == 0 || host.len() > 253 || port == 0 {
+        return (-1, None);
+    }
+
+    let count = ffi::https_exchange(host, port, request, out);
+
+    // A second check at the boundary. Every nonnegative i64 fits
+    // into usize on this target.
+    if count < -13 || (count >= 0 && (count as usize) > out.len()) {
+        return (-14, None);
+    }
+
+    (count, prefix(count, out))
+}

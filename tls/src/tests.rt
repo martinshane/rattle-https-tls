@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Offline tests. No test needs DNS or a reachable server.
+
+use crate::{fetch, ffi, prefix};
+
+fn successful_prefix(count: i64, out: &[u8], expected: &[u8]) {
+    if count < 0 || (count as usize) > out.len() {
+        assert!(false);
+        return;
+    }
+
+    let Some(bytes) = prefix(count, out) else {
+        assert!(false);
+        return;
+    };
+
+    assert!(bytes == expected);
+    assert!(bytes.len() == count as usize);
+}
+
+#[test]
+fn exact_capacity() {
+    successful_prefix(4, b"abcd", b"abcd");
+}
+
+#[test]
+fn shorter_than_capacity() {
+    successful_prefix(3, b"abcXXXXX", b"abc");
+    successful_prefix(1, b"\x00\xff\xfe", b"\x00");
+}
+
+#[test]
+fn zero_success() {
+    successful_prefix(0, b"", b"");
+    successful_prefix(0, b"unused", b"");
+}
+
+#[test]
+fn negative_statuses() {
+    assert!(prefix(-1, b"partial").is_none());
+    assert!(prefix(-2, b"partial").is_none());
+    assert!(prefix(-3, b"partial").is_none());
+    assert!(prefix(-4, b"partial").is_none());
+    assert!(prefix(-5, b"partial").is_none());
+    assert!(prefix(-6, b"partial").is_none());
+    assert!(prefix(-7, b"partial").is_none());
+    assert!(prefix(-8, b"partial").is_none());
+    assert!(prefix(-9, b"partial").is_none());
+    assert!(prefix(-10, b"partial").is_none());
+    assert!(prefix(-11, b"partial").is_none());
+    assert!(prefix(-12, b"partial").is_none());
+    assert!(prefix(-13, b"partial").is_none());
+    assert!(prefix(-14, b"partial").is_none());
+}
+
+#[test]
+fn complete_looking_bytes_on_failure() {
+    let wire: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc";
+
+    assert!(prefix(-6, wire).is_none());
+    assert!(prefix(-7, wire).is_none());
+    assert!(prefix(-12, wire).is_none());
+}
+
+#[test]
+fn empty_request_is_rejected_before_dns() {
+    let Some(u) = url::parse("https://example.invalid/") else {
+        assert!(false);
+        return;
+    };
+
+    let mut out = [0xa5u8; 32];
+    let (status, bytes) = fetch(&u, b"", &mut out);
+
+    assert!(status == -1);
+    assert!(bytes.is_none());
+    assert!(out[0] == 0xa5);
+    assert!(out[31] == 0xa5);
+}
+
+#[test]
+fn embedded_nul_is_rejected_by_c() {
+    let mut out = [0xa5u8; 8];
+
+    let status = ffi::https_exchange(
+        b"x\x00y",
+        443,
+        b"GET / HTTP/1.1\r\n\r\n",
+        &mut out,
+    );
+
+    assert!(status == -1);
+    assert!(out[0] == 0xa5);
+    assert!(out[7] == 0xa5);
+}
+
+#[test]
+fn empty_request_and_empty_buffer() {
+    let mut out = [0u8; 0];
+
+    let status = ffi::https_exchange(
+        b"x",
+        443,
+        b"",
+        &mut out,
+    );
+
+    assert!(status == -1);
+}

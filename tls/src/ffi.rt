@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The sole foreign declaration of the HTTPS transport.
+//!
+//! Each slice supplies a pointer and a length to C.
+//! The contract deliberately leaves all output bytes unspecified.
+
+unsafe extern "C" {
+    #[never_panics]
+    pub safe fn https_exchange(
+        host: &[u8],
+        port: u16,
+        request: &[u8],
+        out: &mut [u8],
+    ) -> i64
+        requires {
+            (0 < length host.now)
+            × (length host.now ≤ 253)
+            × (0 < port)
+        }
+        ensures {
+            (length out.new ≡ length out.old)
+            × (pos 0 -ℤ pos 13 ≤ℤ result)
+            × (result ≤ℤ pos (length out.old))
+        };
+}

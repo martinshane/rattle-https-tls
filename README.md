@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The URL parser, the GET/POST request builder and the response head/framing parser are proven (chunked bodies not yet), and a C call from this module links and gets a verdict that names its one foreign axiom (see [What is proven so far](#what-is-proven-so-far)). Chunked decoding, the JSON parser and the TLS layer are not yet implemented, so this library cannot make an HTTPS request yet. Rattle itself is an unaudited research preview.
+> **Status: early work in progress.** The URL parser, the GET/POST request builder and the response head/framing parser are proven (chunked bodies not yet), and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. Chunked decoding, the JSON parser and the demo programs are not done yet. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -30,8 +30,8 @@ The current scope assumes caller-supplied serialized JSON. JSON encoding and str
 | GET and POST request construction (validated headers, bounded POST bodies) | **Proven** in Rattle, FFI-free (`request/`) |
 | HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | **Proven** in Rattle, FFI-free (`response/`), except chunked decoding (planned) |
 | JSON parsing | Planned: proven in Rattle |
-| TLS 1.2, certificate and hostname validation | Trusted BearSSL implementation and configuration |
-| Socket I/O and TLS integration | Trusted C wrapper |
+| TLS 1.2, certificate and hostname validation | Trusted BearSSL 0.6 (sha256-pinned) and configuration; runtime-tested, not proven |
+| Socket I/O and TLS integration | Trusted C wrapper (`tls/c/`), one named axiom; runtime-tested, not proven |
 
 Foreign function contracts are axioms. A false axiom invalidates the
 program's guarantees, including memory safety. With foreign code,
@@ -189,6 +189,53 @@ What the compiler checked (same revision and flags):
 The scanner is adapted from the proven HTTP head parser in
 [rattle-web](https://github.com/martinshane/rattle-web).
 
+### `tls`: HTTPS transport (trusted C, conditional verdict)
+
+`tls::fetch(&Url, request, buffer)` sends request bytes to the URL's
+host and port over TLS and returns a status plus, on success, exactly
+the received prefix of the buffer. One synchronous C function,
+`https_exchange` ([`tls/c/`](tls/c/)), does DNS, TCP, the TLS handshake
+and I/O with [BearSSL 0.6](https://bearssl.org/) (archive pinned by
+SHA-256). Settings: TLS 1.2 only, six ECDHE AEAD cipher suites, chain
+and hostname validation by BearSSL's minimal X.509 verifier, no SHA-1,
+no renegotiation, a 20-second overall budget. A response counts only
+if the server ends with an authenticated TLS `close_notify`; a bare TCP
+close is an error.
+
+**Trust anchors are deliberately minimal:** only Let's Encrypt's two
+self-signed roots, ISRG Root X1 and X2 (DER files pinned by SHA-256,
+which we checked against the downloaded files). Sites that chain to other
+roots fail with "untrusted". There is no revocation checking.
+
+What the compiler checked:
+
+- The Rattle adapter (`//tls:tls`) and a consumer program
+  (`//tls/check:probe`: URL parse → GET request → TLS → response parse)
+  prove their contracts, **assuming** the C function honors its
+  declared contract (output buffer length unchanged, status within a
+  fixed range, count no larger than the buffer). The verdict names
+  exactly that one axiom, byte-identical to
+  [`tls/expected.verdict.axioms`](tls/expected.verdict.axioms);
+  builds without the allowlist, or with a wrong name, are refused.
+- Eight deliberate changes to the Rattle adapter and consumer were
+  each rejected by a named proof goal (T01–T08 in
+  [MUTATIONS.md](MUTATIONS.md)).
+
+What was only tested (no proof covers the C code, BearSSL or TLS):
+
+- Public hosts, 2026-12-19: `badssl.com` returned HTTP 200 over a
+  clean TLS close; `expired.badssl.com`, `wrong.host.badssl.com`,
+  `self-signed.badssl.com` and `untrusted-root.badssl.com` each failed
+  with the matching certificate error, not a generic network error.
+  Recorded output is in [TRUST.md](TRUST.md#transport-validation).
+- A local loopback test (6 cases) checks SNI, exact-capacity responses,
+  rejection of a bare TCP close, overflow and a hostname mismatch.
+- We broke the C code on purpose (no host name passed to BearSSL, which
+  disables SNI and the name check). Every Rattle proof still passed; the
+  loopback test caught it. That is what "trusted" means here.
+
+The network test is run by hand; CI does not depend on the network.
+
 ### `ffi_smoke`: C call with a named axiom (toolchain check, not TLS)
 
 Before any TLS code, `ffi_smoke/` checks the foreign-code path the TLS
@@ -227,7 +274,11 @@ applied before compiling, and one test helper whose `split_at` call the
 compiler could not show was in bounds. That test now asserts the length
 first; no library contract changed. The response parser's files
 compiled, proved and passed their tests on the first compiler run with
-no changes.
+no changes. The TLS round's files (C wrapper, Bazel rules for BearSSL,
+adapter, consumer, scripts) also built and passed on the first run, and
+all five public-host results matched what Codex predicted before any
+run. The C-side break described above was added by Claude to show
+the limit of the proofs.
 
 Run `python3 -B tests/fixtures/urls.py`, `requests.py` and `responses.py`
 to check the expected answers.
@@ -237,7 +288,7 @@ and proof builds above check the implementation.
 ## Milestones
 
 1. Bootstrap Rattle and obtain a verdict for a C call with an explicit axiom. *(done)*
-2. Fetch a bounded response through BearSSL and test certificate failures.
+2. Fetch a bounded response through BearSSL and test certificate failures. *(done)*
 3. Prove the URL *(done)*, request *(done)* and HTTP/1.1 response contracts *(head and
    Content-Length framing done; chunked decoding open)*, including
    Content-Length and chunked response framing. Support GET and POST with

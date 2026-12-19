@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+exports_files(["bearssl.BUILD.bazel"])
+
+genrule(
+    name = "anchors",
+    srcs = [
+        "@isrg_x1//file:file",
+        "@isrg_x2//file:file",
+    ],
+    outs = ["anchors.h"],
+    cmd = """
+        set -eu
+        LC_ALL=C $(execpath @bearssl//:brssl) ta -q \
+            $(location @isrg_x1//file:file) \
+            $(location @isrg_x2//file:file) > "$@"
+    """,
+    tools = ["@bearssl//:brssl"],
+)
+
+cc_library(
+    name = "tls_c",
+    srcs = [
+        ":anchors",
+        "c/https_exchange.c",
+    ],
+    hdrs = ["c/https_exchange.h"],
+    copts = [
+        "-std=gnu11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-fno-strict-aliasing",
+    ],
+    linkstatic = True,
+    deps = ["@bearssl//:bearssl"],
+)
+
+rattle_library(
+    name = "tls",
+    cc_deps = [":tls_c"],
+    deps = [
+        "//url:url",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "tls_test",
+    size = "small",
+    crate = ":tls",
+    cc_deps = [],
+    foreign_stack = 1 << 20,
+    axioms = ["tls::ffi::https_exchange"],
+)

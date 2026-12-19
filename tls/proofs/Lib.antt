@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Adapted from ffi_smoke/proofs/Lib.antt.
+-- Include the signed arithmetic rules used by upstream's signed tests.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Numbers.Integers.Signed use
+    signed as default_tactic

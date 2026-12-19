@@ -1,0 +1,25 @@
+this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold
+
+axiom tls::ffi::https_exchange, of the symbol `https_exchange`
+    // Its type is `fn(core::slice::RefSlice<'0, u8>, u16, core::slice::RefSlice<'1, u8>, core::slice::MutSlice<'2, u8>) -> i64`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    #[never_panics]
+    pub safe fn https_exchange(
+        host: &[u8],
+        port: u16,
+        request: &[u8],
+        out: &mut [u8],
+    ) -> i64
+        requires {
+            (0 < length host.now)
+            × (length host.now ≤ 253)
+            × (0 < port)
+        }
+        ensures {
+            (length out.new ≡ length out.old)
+            × (pos 0 -ℤ pos 13 ≤ℤ result)
+            × (result ≤ℤ pos (length out.old))
+        };
+
+Each also says that what it gives is valid at its type, and that it doesn't exit unless it is unconfined.
+No theorem covers the executable. It also trusts the backend, the link, libc and all other code in the image.

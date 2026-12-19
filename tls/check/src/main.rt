@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! probe HTTPS-URL
+//!
+//! Exit 0 requires a successful exchange, an accepted complete HTTP
+//! response and status 200.
+//!
+//! Exit 1..14 carries the absolute value of a transport error.
+//! Exit 64..68 identifies an argument or HTTP-level failure.
+//!
+//! The conditional verdict names tls::ffi::https_exchange.
+
+#![targets("x86_64-linux")]
+
+ghost { from Rattle.response.specs use parse };
+
+/// Preserve the distinction between transport errors in the exit status.
+#[total]
+fn failure(count: i64) -> u8
+    requires {
+        (pos 0 -ℤ pos 14 ≤ℤ count)
+        × (count <ℤ pos 0)
+    }
+    ensures {
+        (pos 0 -ℤ count ≡ pos result)
+        × (1 ≤ result)
+        × (result ≤ 14)
+    }
+{
+    (0i64 - count) as u8
+}
+
+/// Interpret a complete response after the transport reported clean
+/// closure. The executable HTTP specification determines the result.
+#[total]
+fn judge(bytes: &[u8]) -> u8
+    ensures exact {
+        result ≡ elim (parse true bytes.now) [
+          None ↦ 67
+        | Some reply ↦ cond (eqb reply.head.status 200) 0 68
+        ]
+    }
+    ensures bound {
+        result ≤ 68
+    }
+{
+    let Some(reply) = response::parse_closed(bytes) else {
+        return 67;
+    };
+
+    if reply.head.status == 200 {
+        0
+    } else {
+        68
+    }
+}
+
+#[never_panics]
+fn main() -> u8
+    ensures { result ≤ 68 }
+{
+    let mut arguments = std::env::args();
+    let _path = arguments.next_bytes();
+
+    let Some(raw) = arguments.next_bytes() else {
+        return 64;
+    };
+
+    if arguments.next_bytes().is_some() {
+        return 64;
+    }
+
+    let Ok(text) = std::str::from_utf8(raw) else {
+        return 65;
+    };
+
+    let Some(u) = url::parse(text) else {
+        return 65;
+    };
+
+    let Some(wire) = request::get(&u, &[]) else {
+        return 66;
+    };
+
+    let mut buffer = Vec::zeroed(1179648);
+
+    let (count, received) = tls::fetch(
+        &u,
+        wire.as_slice(),
+        buffer.as_mut_slice(),
+    );
+
+    let Some(bytes) = received else {
+        return failure(count);
+    };
+
+    judge(bytes)
+}

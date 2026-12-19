@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# BUILD overlay for the unmodified BearSSL 0.6 archive.
+# BearSSL retains its upstream license in LICENSE.txt.
+
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["LICENSE.txt"])
+
+BEARSSL_COPTS = [
+    "-std=gnu11",
+    "-O2",
+    "-fno-strict-aliasing",
+    "-DBR_RDRAND=0",
+    "-DBR_USE_URANDOM=1",
+    "-DBR_USE_UNIX_TIME=1",
+    "-DBR_LE_UNALIGNED=0",
+    "-DBR_BE_UNALIGNED=0",
+]
+
+cc_library(
+    name = "bearssl",
+    srcs = glob(["src/**/*.c"]),
+    hdrs = glob([
+        "inc/*.h",
+        "src/*.h",
+    ]),
+    copts = BEARSSL_COPTS,
+    includes = [
+        "inc",
+        "src",
+    ],
+    linkstatic = True,
+)
+
+# Built for the execution platform when used by the anchor genrule.
+# The HTTPS executable links the library alone.
+cc_binary(
+    name = "brssl",
+    srcs = glob([
+        "tools/*.c",
+        "tools/*.h",
+    ]),
+    copts = BEARSSL_COPTS,
+    linkstatic = True,
+    deps = [":bearssl"],
+)

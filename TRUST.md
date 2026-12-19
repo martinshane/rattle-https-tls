@@ -5,19 +5,24 @@ foreign assumptions.
 
 ## Current status
 
-The URL parser is FFI-free.
+The URL parser, request builder and HTTP response head/framing parser
+are FFI-free. Their library proofs have passed on upstream `3237c149`.
+Chunked body decoding is a separate development stage.
 
 The FFI smoke test exercises the external-module C linking path.
 On 2026-12-19 it compiled, linked and ran on x86-64 (upstream
 `3237c149`, `--define=checked=off`). The consumer `//ffi_smoke/check:smoke`
 and both test harnesses produced a conditional verdict whose axiom file
-is byte-identical to `ffi_smoke/expected.verdict.axioms`: exactly one
-axiom, `ffi_smoke::ffi::smoke_exchange`. Removing the `axioms`
-attribute, or naming a different function, makes the build fail
-(`scripts/check-axiom-rejection.sh`).
+is byte-identical to `ffi_smoke/expected.verdict.axioms`. It contains
+exactly one axiom, `ffi_smoke::ffi::smoke_exchange`. Removing the
+`axioms` attribute, or naming a different function, makes the build
+fail (`scripts/check-axiom-rejection.sh`).
 
-BearSSL, sockets, certificate validation and HTTPS transport are
-outside the scope of this smoke test.
+The TLS transport has a separate foreign declaration, C implementation,
+consumer and expected inventory. On 2026-12-19 (same revision and
+flags) the adapter and consumer proofs passed, the consumer's verdict
+named exactly one axiom, `tls::ffi::https_exchange`, byte-identical to
+`tls/expected.verdict.axioms`, and the runtime checks below passed.
 
 ## Upstream baseline
 
@@ -35,17 +40,36 @@ The external toolchain archives and their hashes are specified in
 | Axiom | C symbol | Implementation | Purpose |
 |---|---|---|---|
 | `ffi_smoke::ffi::smoke_exchange` | `smoke_exchange` | `ffi_smoke/smoke.c` | Exercise the C ABI and bounded output adapter |
+| `tls::ffi::https_exchange` | `https_exchange` | `tls/c/https_exchange.c` | Resolve, connect, authenticate, exchange application bytes and check TLS closure |
+
+These are separate dependency graphs. The TLS consumer and its test
+harnesses must contain exactly the TLS axiom. The smoke consumer and
+its test harnesses must contain exactly the smoke axiom.
+
+The production demo must have no dependency on the smoke library.
+
+## Meaning of a conditional verdict
+
+A successful conditional verdict establishes the program's MIR
+contract under its listed assumptions.
+
+The executable additionally relies on the backend, generated
+adapters and shims, foreign code, hosted runtime, linker, libc,
+loader and other code in the linked image.
+
+A false foreign assumption invalidates the conditional guarantee,
+including its memory-safety guarantee.
+
+See the upstream [threat model](https://github.com/anthropics/rattle/blob/3237c149/rattle/docs/THREAT_MODEL_DETAILS.md#with-foreign-code)
+and [foreign ABI documentation](https://github.com/anthropics/rattle/blob/3237c149/rattle/compiler/backend/abi/ffi/README.md).
+
+## Smoke contract
 
 The declaration is in `ffi_smoke/src/ffi.rt`.
 
-### Preconditions
-
 The caller supplies a valid shared input slice, a valid exclusive
-initialized output slice and a 16-bit port.
-
-The input length is between 1 and 253 bytes. The port is nonzero.
-
-### Assumptions
+initialized output slice and a 16-bit port. The input length is
+between 1 and 253 bytes. The port is nonzero.
 
 The foreign function respects the Rattle types, borrow permissions
 and C ABI. It retains no pointers, performs no callback, does not
@@ -61,49 +85,358 @@ The implementation is intended to write two port bytes in network
 byte order followed by the input bytes. Runtime tests exercise this
 behavior, including insufficient output capacity.
 
-### Conditional theorem
+## TLS contract
 
-A successful conditional verdict establishes the program's MIR
-contract under its listed assumptions.
+The declaration is in `tls/src/ffi.rt`. The private module contains
+one safe foreign declaration within an unsafe C extern block.
 
-The executable additionally relies on the backend, generated
-adapters and shims, foreign code, hosted runtime, linker, libc,
-loader and other code in the linked image.
+The ABI is equivalent to the following declaration.
 
-A false foreign assumption invalidates the conditional guarantee,
-including its memory-safety guarantee.
+```c
+int64_t https_exchange(const uint8_t *host, size_t host_len,
+                       uint16_t port,
+                       const uint8_t *request, size_t request_len,
+                       uint8_t *out, size_t out_len);
+```
 
-See the upstream [threat model](https://github.com/anthropics/rattle/blob/3237c149/rattle/docs/THREAT_MODEL_DETAILS.md#with-foreign-code)
-and [foreign ABI documentation](https://github.com/anthropics/rattle/blob/3237c149/rattle/compiler/backend/abi/ffi/README.md).
+Each Rattle slice supplies an address and a length. All three slices
+are borrowed for the duration of the call.
+
+### Preconditions
+
+- The host and request are valid shared byte slices.
+- The output is a valid exclusive initialized byte slice.
+- The host has between 1 and 253 bytes.
+- The port is nonzero.
+
+The Rattle URL parser supplies a DNS hostname and an effective port.
+The public low-level transport accepts arbitrary request bytes.
+Applications should construct those bytes with the verified request
+builder using the same URL.
+
+### Foreign assumptions
+
+The declaration is marked `#[never_panics]`.
+
+The function respects its calling convention, the validity of the
+Rattle argument and result types, and the permissions represented by
+its borrowed slices.
+
+It does not retain pointers, call Rattle code, unwind across the ABI,
+exit the process or write outside its permitted output slice.
+
+If it returns, it preserves the output slice length and returns an
+integer in the inclusive interval from -13 to the original output
+length.
+
+The only explicit postconditions are:
+
+```text
+(length out.new ≡ length out.old)
+× (pos 0 -ℤ pos 13 ≤ℤ result)
+× (result ≤ℤ pos (length out.old))
+```
+
+No termination assumption is made.
+
+The contents of the output slice are unspecified, on both success
+and failure. The contract makes no claim that the bytes came from
+a particular network peer, that a certificate was valid, or that
+the transport actually received a closure alert.
+
+### Adapter guarantee
+
+Subject to the foreign assumptions, the Rattle adapter preserves
+the length of the supplied output slice.
+
+A negative status exposes no response prefix through the returned
+option. The caller still owns the buffer and must disregard its
+contents after an error.
+
+A successful result exposes exactly the prefix of the final output
+whose length equals the signed count. Its length cannot exceed the
+original capacity.
+
+Status -14 is reserved for defensive rejection of an invalid result.
+Such a result contradicts the specified foreign contract. A defensive
+check cannot repair arbitrary foreign memory corruption.
+
+### Transport status policy
+
+The following meanings are obligations of the trusted implementation.
+Runtime tests and source review check them.
+
+| Signed result | Meaning |
+|---|---|
+| `0..out_len` | Complete application-byte count after clean TLS closure |
+| `-1` | Invalid argument or request size |
+| `-2` | DNS resolution failed |
+| `-3` | TCP connection failed |
+| `-4` | Deadline elapsed |
+| `-5` | Socket or polling failure |
+| `-6` | TCP EOF without successful TLS closure |
+| `-7` | Application data exceeded the response capacity |
+| `-8` | Other TLS protocol or handshake failure |
+| `-9` | Local resource, clock or random source failure |
+| `-10` | Other certificate validation failure |
+| `-11` | Certificate expired or not yet valid |
+| `-12` | Certificate hostname mismatch |
+| `-13` | Chain did not terminate at a trusted anchor |
+| `-14` | Invalid foreign result detected by the Rattle adapter |
+
+The transport does not return a partial response on an error.
+
+## Pinned TLS implementation
+
+The source archive is
+[BearSSL 0.6](https://bearssl.org/bearssl-0.6.tar.gz).
+
+- Archive size 765,094 bytes.
+- SHA-256 `6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14`.
+- Repository rule in `MODULE.bazel`.
+- BUILD overlay in `tls/bearssl.BUILD.bazel`.
+- Upstream license in the archive's `LICENSE.txt`.
+
+The overlay compiles the upstream C library and its command-line
+tool separately. The tool generates the anchor header during the
+build. It is absent from the runtime dependency graph of the HTTPS
+consumer.
+
+The C build selects GNU C11, `-O2`, `-fno-strict-aliasing`,
+`BR_RDRAND=0`, `BR_USE_URANDOM=1`, `BR_USE_UNIX_TIME=1`,
+`BR_LE_UNALIGNED=0` and `BR_BE_UNALIGNED=0`.
+
+The project supplies no `-march=native` option.
+
+The source pin establishes which bytes a build accepts. It does not
+establish the security or correctness of the pinned implementation.
+
+Review upstream fixes, compiler compatibility and the suitability
+of the TLS implementation before relying on it for sensitive data.
+
+## Trust anchors
+
+The transport trusts only these two self-signed DER certificates.
+
+| Root | Source | SHA-256 |
+|---|---|---|
+| ISRG Root X1 | [DER](https://letsencrypt.org/certs/isrgrootx1.der) | `96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6` |
+| ISRG Root X2 | [DER](https://letsencrypt.org/certs/isrg-root-x2.der) | `69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470` |
+
+The fingerprints are independently listed in the
+[ISRG 2025 WebTrust report, page 5](https://letsencrypt.org/audits/ISRG-2025-WTCA.pdf#page=5).
+
+See the issuer's [certificate directory](https://letsencrypt.org/certificates/)
+for chain information and trust periods.
+
+The Bazel target `//tls:anchors` invokes the equivalent of:
+
+```bash
+brssl ta -q isrgrootx1.der isrg-root-x2.der > anchors.h
+```
+
+The generated header contains BearSSL distinguished names, public
+keys and trust flags. The C wrapper checks the expected anchor count
+at compilation.
+
+There is no system CA fallback, downloaded runtime trust store or
+environment-variable override.
+
+The accepted CA set deliberately limits the servers this client can
+authenticate. A certificate chain rooted elsewhere must fail.
+
+Anchor changes require explicit review of the source, DER fingerprint,
+CA identity, trust policy and affected endpoints. Review continued
+trust independently of the root certificate's encoded expiration
+date. The generated trust-anchor structures do not preserve the
+root certificate's full validity policy.
+
+## TLS and X.509 configuration
+
+- TLS 1.2 exclusively.
+- ECDHE with RSA or ECDSA authentication.
+- ChaCha20-Poly1305 or AES-GCM.
+- SHA-1 disabled for TLS and certificate signature verification.
+- Minimum RSA certificate key length of 256 bytes.
+- No session resumption.
+- No renegotiation.
+- No client certificate.
+- SNI and certificate identity checking receive the same nonempty
+  hostname, excluding the port.
+- No application-layer protocol negotiation. The caller sends
+  HTTP/1.1.
+- OS-provided randomness from `/dev/urandom`.
+
+`br_ssl_client_init_full` installs the minimal X.509 verifier. The
+wrapper then restricts the protocol versions, cipher suites and
+verification configuration.
+
+The verifier checks the supplied path against the pinned anchors,
+the identity of the requested host and certificate validity dates.
+
+BearSSL's minimal verifier has a restricted certificate profile.
+It depends on the received certificate sequence, does not perform
+general certificate path building, and does not implement revocation
+checking. Unsupported noncritical extensions can be ignored. Its
+identity matching includes common-name fallback when appropriate
+under its own certificate profile.
+
+This client does not provide a browser-equivalent certificate policy.
+
+See the [BearSSL API overview](https://www.bearssl.org/api1.html)
+and [X.509 documentation](https://www.bearssl.org/x509.html).
+
+## Resource and closure policy
+
+The C wrapper owns resolution, connection, TLS state, request
+transmission, response reception and cleanup for one synchronous call.
+
+| Resource | Limit |
+|---|---|
+| Host | 253 bytes |
+| Request | 1,056,768 bytes |
+| Response wire bytes | Smaller of caller capacity and 1,179,648 bytes |
+| Overall elapsed budget | 20 seconds |
+| Individual TCP attempt | 4 seconds within the overall budget |
+| Foreign stack reserve | 1 MiB for the consumer and test harnesses |
+
+The wrapper uses nonblocking Linux sockets, a monotonic clock and
+`poll`. It checks `SO_ERROR` on asynchronous connection completion
+and uses `MSG_NOSIGNAL` for writes.
+
+Synchronous `getaddrinfo` can block beyond the elapsed budget.
+The wrapper checks the budget after resolution. The manual network
+script supplies a separate process timeout.
+
+BearSSL contexts and record buffers are allocated for one exchange,
+cleared and released before returning. No socket or TLS handle is
+returned to Rattle. The transport owns no persistent session cache.
+
+The wrapper submits a nonempty request, flushes the final application
+record and processes incoming application records until TLS closure.
+It never initiates successful shutdown itself.
+
+Success requires the BearSSL engine to reach `BR_SSL_CLOSED` with
+`BR_ERR_OK` after the complete request has been submitted.
+
+A full response buffer may still be exactly large enough. The engine
+continues processing TLS records. Any additional application bytes
+produce a capacity error. This permits an exact-capacity response
+followed by a valid closure alert.
+
+TCP EOF, an elapsed deadline, a capacity error and a failed
+reciprocal closure are failures. This strict policy can reject
+otherwise usable HTTP responses from servers that close TCP without
+completing TLS shutdown.
+
+The Rattle consumer calls `response::parse_closed` only on the
+successful branch of `tls::fetch`.
+
+The existing HTTP parser still rejects ordinary chunked responses
+until the separate chunk decoder is implemented.
+
+## Additional trusted components
+
+The complete executable depends on:
+
+- The pinned BearSSL source and configuration.
+- The two trust anchors and continued trust in their issuing CAs.
+- The anchor conversion program and the integrity of its build.
+- The C wrapper and its ABI correspondence with `tls/src/ffi.rt`.
+- The C and Rust compilers, Bazel rules, linker and loader.
+- The Rattle compiler, generated adapters, backend and hosted runtime.
+- The C library, including the resolver and any configured name
+  service modules.
+- The operating system, kernel, network stack, clocks and randomness.
+- The integrity of the build host and runtime environment.
+
+DNS supplies candidate addresses. The received certificate is checked
+against the original hostname. Callers are responsible for deciding
+which URLs and destinations they permit. The client does not enforce
+an outbound network access policy.
 
 ## Inventory verification
 
-The expected complete verdict text is stored in
-`ffi_smoke/expected.verdict.axioms`.
+The expected complete verdict texts are stored in:
 
-After building the consumer and both test harnesses, run
-`bash scripts/check-axioms.sh`.
+- `ffi_smoke/expected.verdict.axioms`
+- `tls/expected.verdict.axioms`
 
-The checker requires the exact function allowlist and compares the
-complete emitted text for each executable. Missing, empty or changed
-files fail the check.
+After building the corresponding consumers and test harnesses, run:
 
-Any change to the inventory requires review of the declaration,
-the resolved type, the implementation and all affected callers.
-Never automatically refresh the expected file during a build.
+```bash
+bash scripts/check-axioms.sh
+bash scripts/check-axiom-rejection.sh
+bash scripts/check-tls-axioms.sh
+```
 
-Run `bash scripts/check-axiom-rejection.sh` to exercise the missing
-and incorrect allowlist cases.
+The inventory checks require the exact function allowlist and compare
+the complete emitted text for each executable. Missing, empty or
+changed files fail the check.
 
-## Planned TLS boundary
+The rejection checks require a successful baseline, failure after
+removing the foreign allowlist and failure after naming the wrong
+function. They check the expected diagnostics.
 
-The production transport will have its own reviewed inventory,
-headed by `tls::ffi::https_exchange`.
+Any change to an inventory requires review of the declaration, the
+resolved type, the implementation and all affected callers. Never
+automatically refresh an expected inventory during a build.
 
-The smoke function is a development dependency. The production demo
-must have no dependency on it.
+## Transport validation
 
-Before declaring the transport complete, record the BearSSL source
-and digest, the trust-anchor sources and digests, the C wrapper,
-its complete contract, resource limits, error policy and certificate
-validation tests.
+The following are separate forms of evidence.
+
+| Check | Scope | Status |
+|---|---|---|
+| `//tls:tls` | Conditional adapter library proof | Passed (`bazel build`, rc 0) |
+| `//tls:tls_test` | Offline adapter and C argument tests | Passed |
+| `//tls/check:probe` | Conditional consumer verdict and linking | Passed; verdict conditional on one axiom |
+| `scripts/check-tls-axioms.sh` | Exact inventory and negative allowlist checks | Passed (3 inventories, both negative checks) |
+| `tests/tls-loopback.py` | Isolated C transport, SNI, closure and capacity behavior | 6/6 PASS |
+| `tests/tls-network.sh` | Real linked consumer and public certificate fixtures | 5/5 PASS at 2026-12-19 17:52 UTC |
+
+The loopback test generates a private test CA and temporary server
+certificates. It builds an isolated copy of the wrapper against the
+same pinned BearSSL source. Those test credentials never enter the
+production Bazel graph.
+
+The public network test expects successful TLS and HTTP 200 from
+`badssl.com`. It requires certificate-date rejection for
+`expired.badssl.com`, hostname rejection for `wrong.host.badssl.com`,
+and trust rejection for `self-signed.badssl.com` and
+`untrusted-root.badssl.com`.
+
+A generic network failure cannot satisfy an expected certificate
+error. Public fixtures can change. Record the date, repository
+revision, toolchain revision, executable digest, generated anchor
+digest and observed result for every host.
+
+Run the network test manually on a machine with outbound connectivity.
+The FFI-free CI workflow does not run it.
+
+Observed 2026-12-19 17:52 UTC on an x86-64 RunPod pod (consumer
+SHA-256 `a9371a40365e915547f8a332b94fa7ca227e2aaa67cb52051824adff5ed4fec1`,
+`anchors.h` SHA-256
+`0e90427a39452b98cbad6dabd70c0126bdb44744b39a15cc424aa0e2d5795a65`):
+
+```text
+PASS badssl.com expected=0(clean-http-200) observed=0(clean-http-200)
+PASS expired.badssl.com expected=11(certificate-dates) observed=11(certificate-dates)
+PASS wrong.host.badssl.com expected=12(hostname) observed=12(hostname)
+PASS self-signed.badssl.com expected=13(untrusted) observed=13(untrusted)
+PASS untrusted-root.badssl.com expected=13(untrusted) observed=13(untrusted)
+```
+
+`https://valid.x1.test-certs.letsencrypt.org/` (Let's Encrypt's X1
+test host) also exited 0.
+
+A deliberate change to the trusted C code shows the boundary: passing
+`NULL` instead of the host name to `br_ssl_client_reset` (which in
+BearSSL disables both SNI and server-name checking) still built and
+proved `//tls/check:probe` (rc 0), because no proof covers C. The
+loopback test caught it on its first case: the server saw no server
+name. Restoring the line brought the loopback test back to 6/6.
+
+Passing the runtime tests supplies evidence about the tested
+implementation and environment. It does not prove the C implementation,
+certificate validation or TLS protocol.

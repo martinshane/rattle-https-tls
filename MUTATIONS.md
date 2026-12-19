@@ -195,3 +195,103 @@ python3 -B tests/fixtures/responses.py
 
 Chunked body decoding is a separate verification stage. Its planned
 fixtures establish no claim that this response parser decodes chunks.
+
+## TLS adapter and conditional consumer
+
+Apply each replacement independently and require exactly one
+occurrence of its old text in the specified file. Keep the contracts
+and the foreign declaration unchanged.
+
+| ID | File | Old text | New text | Expected detection | Status |
+|---|---|---|---|---|---|
+| T01 | `tls/src/lib.rt` | `Some(out.split_at(count as usize).0)` | `Some(out)` | `prefix` exact successful length | Rejected: `prefix` goal `returns` (line 41) |
+| T02 | `tls/src/lib.rt` | `out.split_at(count as usize).0` | `out.split_at(count as usize).1` | `prefix` exact prefix and length | Rejected: `prefix` goal `returns` (line 41) |
+| T03 | `tls/src/lib.rt` | `if count < 0 {` | `if count <= 0 {` | `prefix` rejection requires a negative count | Rejected: `prefix` goal `returns-then-count-le0` (line 38) |
+| T04 | `tls/src/lib.rt` | `(count, prefix(count, out))` | `(-1, prefix(count, out))` | `fetch` reported count must equal the successful prefix length | Rejected: `fetch` goal `returns-clause-reported` (line 93) |
+| T05 | `tls/check/src/main.rt` | `(0i64 - count) as u8` | `1` | `failure` exact transport error conversion | Rejected: `failure` goal `returns` (line 30) |
+| T06 | `tls/check/src/main.rt` | `response::parse_closed(bytes)` | `response::parse(bytes)` | `judge` exact authenticated-close interpretation | Rejected: `judge` goal `returns-else-parse-clause-exact` (line 48) |
+| T07 | `tls/check/src/main.rt` | `if reply.head.status == 200 {` | `if reply.head.status == 404 {` | `judge` exact HTTP success criterion | Rejected: `judge` goal `returns-clause-exact` (line 55) |
+| T08 | `tls/check/src/main.rt` | `return 67;` | `return 0;` | `judge` rejects an unsuccessful HTTP parse | Rejected: `judge` goal `returns-else-parse_closed-clause-exact` (line 48) |
+
+For T01 through T04 run:
+
+```bash
+bazel build --jobs=12 --config=recheck //tls:tls
+```
+
+For T05 through T08 run:
+
+```bash
+bazel build --jobs=12 --config=recheck //tls/check:probe
+```
+
+T06 changes the interpretation of a successful exchange. A valid
+close-delimited HTTP response distinguishes the two parsers. The
+consumer's contract explicitly requires the authenticated-close
+interpretation.
+
+These mutations exercise conditional Rattle proofs. Their results
+depend on the foreign contract remaining in force.
+
+## TLS axiom enforcement
+
+| ID | Target | Mutation | Expected detection | Status |
+|---|---|---|---|---|
+| A03 | `//tls/check:probe` | Remove the `axioms` attribute | Bazel refuses a proved foreign consumer without named axioms | Rejected: `probe calls foreign code, so it needs either foreign axioms or proved = False` |
+| A04 | `//tls/check:probe` | Replace `tls::ffi::https_exchange` with `tls::ffi::wrong_name` | The compiler rejects the actual import as an unlisted axiom | Rejected: `the program takes the contract of tls::ffi::https_exchange as an axiom, and no --axiom allows that` |
+
+```bash
+bash scripts/check-tls-axioms.sh
+```
+
+The script checks the complete inventory of the real consumer and
+both TLS test harnesses. It then builds a temporary copy of the
+consumer successfully before exercising A03 and A04.
+
+## TLS runtime checks
+
+These checks exercise trusted implementation behavior outside the
+Rattle proof.
+
+| ID | Behavior under test | Expected observation | Status |
+|---|---|---|---|
+| C01 | Accept a compatible trusted HTTPS host | `badssl.com` exits 0 | Observed 0 |
+| C02 | Reject an expired certificate | `expired.badssl.com` exits 11 | Observed 11 |
+| C03 | Reject a hostname mismatch | `wrong.host.badssl.com` exits 12 | Observed 12 |
+| C04 | Reject a self-signed certificate | `self-signed.badssl.com` exits 13 | Observed 13 |
+| C05 | Reject an untrusted root | `untrusted-root.badssl.com` exits 13 | Observed 13 |
+| C06 | Accept an exact-capacity response followed by TLS closure | Loopback returns the exact response length | Observed 41 at capacity 41 and 42 |
+| C07 | Reject the same response followed by bare TCP EOF | Loopback returns -6 | Observed -6 |
+| C08 | Reject additional application data beyond capacity | Loopback returns -7 and preserves the guard byte | Observed -7 (capacity 40 and 0) |
+| C09 | Check the server name even when the common name matches and SAN differs | Loopback returns -12 | Observed -12 |
+| C10 | Send the original hostname in SNI | Loopback server observes `localhost` | Observed (checked in every loopback case) |
+
+```bash
+bash tests/tls-network.sh
+python3 -B tests/tls-loopback.py /path/to/bearssl-0.6.tar.gz
+```
+
+A mutation that disables certificate identity checking in C can
+preserve every declared Rattle postcondition. The conditional proof
+therefore supplies no evidence against that mutation. C03 and C09
+exercise the corresponding runtime behavior.
+
+Observed example (2026-12-19): changing `br_ssl_client_reset(&s->client, name, 0)`
+to pass `NULL` (no SNI and no server-name check in BearSSL) left
+`bazel build //tls/check:probe` green (rc 0). `tests/tls-loopback.py`
+failed on its first case (`AssertionError: ('clean', [None], 41, 41, ...)`:
+the server received no server name). After restoring the line the
+loopback test passed 6/6 again. This is a runtime detection, not a
+proof result, and is not counted with the T rows.
+
+Likewise, a C implementation that reports bare TCP EOF as clean
+closure may still satisfy the signed-count and slice-length clauses.
+C07 exercises that behavior independently.
+
+A DNS failure, timeout, unrelated handshake error or HTTP parsing
+failure does not establish successful certificate rejection.
+
+Record actual exit statuses, the observation date, the source
+revision, the binary and anchor digests and any unexpected
+diagnostics. Keep runtime results separate from the count of
+proof-detected mutations.

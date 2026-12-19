@@ -60,3 +60,38 @@ register_toolchains(
     "@rust_toolchains//:all",
     dev_dependency = True,
 )
+
+# TLS implementation and explicitly selected trust anchors.
+# See TRUST.md for the provenance and review policy.
+
+http_archive = use_repo_rule(
+    "@bazel_tools//tools/build_defs/repo:http.bzl",
+    "http_archive",
+)
+
+http_file = use_repo_rule(
+    "@bazel_tools//tools/build_defs/repo:http.bzl",
+    "http_file",
+)
+
+http_archive(
+    name = "bearssl",
+    build_file = "@//tls:bearssl.BUILD.bazel",
+    sha256 = "6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14",
+    strip_prefix = "bearssl-0.6",
+    urls = ["https://bearssl.org/bearssl-0.6.tar.gz"],
+)
+
+http_file(
+    name = "isrg_x1",
+    downloaded_file_path = "isrgrootx1.der",
+    sha256 = "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6",
+    urls = ["https://letsencrypt.org/certs/isrgrootx1.der"],
+)
+
+http_file(
+    name = "isrg_x2",
+    downloaded_file_path = "isrg-root-x2.der",
+    sha256 = "69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470",
+    urls = ["https://letsencrypt.org/certs/isrg-root-x2.der"],
+)
