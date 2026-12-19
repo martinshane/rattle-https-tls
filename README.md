@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The URL parser and the GET/POST request builder are proven, and a C call from this module links and gets a verdict that names its one foreign axiom (see [What is proven so far](#what-is-proven-so-far)). The response parser, JSON parser and TLS layer are not yet implemented, so this library cannot make an HTTPS request yet. Rattle itself is an unaudited research preview.
+> **Status: early work in progress.** The URL parser, the GET/POST request builder and the response head/framing parser are proven (chunked bodies not yet), and a C call from this module links and gets a verdict that names its one foreign axiom (see [What is proven so far](#what-is-proven-so-far)). Chunked decoding, the JSON parser and the TLS layer are not yet implemented, so this library cannot make an HTTPS request yet. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -28,7 +28,7 @@ The current scope assumes caller-supplied serialized JSON. JSON encoding and str
 |---|---|
 | URL parsing (`https://` only, DNS hostnames, port, path, query) | **Proven** in Rattle, FFI-free (`url/`) |
 | GET and POST request construction (validated headers, bounded POST bodies) | **Proven** in Rattle, FFI-free (`request/`) |
-| HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | Planned: proven in Rattle |
+| HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | **Proven** in Rattle, FFI-free (`response/`), except chunked decoding (planned) |
 | JSON parsing | Planned: proven in Rattle |
 | TLS 1.2, certificate and hostname validation | Trusted BearSSL implementation and configuration |
 | Socket I/O and TLS integration | Trusted C wrapper |
@@ -140,6 +140,55 @@ What the compiler checked (same revision and flags):
 As with `url`, these are library proofs at the MIR level, not yet an
 executable-level guarantee.
 
+### `response`: HTTP/1.1 response head and framing
+
+`response::parse(&[u8])` takes a complete received response and returns
+`Option<Response>`: status code, reason phrase, the original header block
+and the body, all borrowed from the input. `response::parse_closed` also
+accepts a response whose body runs until the connection closes; the
+caller may use it only after the TLS layer has confirmed a proper close,
+because a byte buffer cannot show why the connection ended
+([RFC 9112 §9.8](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.8)).
+
+The accepted profile is deliberately strict:
+
+- Exactly `HTTP/1.1`, a three-digit status 100–599 and a reason phrase
+  (possibly empty). Up to eight informational (1xx) responses are skipped;
+  `101` is rejected.
+- At most 100 header fields and 16 KiB of head. Field names are HTTP
+  tokens; values are visible ASCII, space and tab. Folded lines and bare
+  LF are rejected.
+- `Content-Length` is plain decimal. Two `Content-Length` fields are
+  rejected even when equal, as are comma lists, `Transfer-Encoding`
+  together with `Content-Length`, and any transfer coding other than
+  exactly `chunked`. The body must be exactly the declared length: a
+  truncated body or extra bytes after it are rejected. Bodies are capped
+  at 1 MiB. 204 and 304 have no body; 205 must be empty.
+- Chunked responses are recognized but rejected by both entry points
+  until the chunked decoder exists.
+
+What the compiler checked (same revision and flags):
+
+- **Exact result.** `parse_head`, `parse` and `parse_closed` return exactly
+  what the executable specification
+  ([`response/specs/Lib.antt`](response/specs/Lib.antt)) returns.
+  `bazel build //response:response` passes.
+- **Independent framing theorem** (`response/specs/Safety.antt`,
+  `parse_safe`): for any accepted response, the input is exactly the head
+  bytes followed by the returned body, the head is at most 16 KiB, the body
+  at most 1 MiB, 204/304/205 bodies are empty, and otherwise a body framed
+  by `Content-Length` has exactly that many bytes (stated with ordinary
+  equality, not with the parser's own length check). Header syntax itself
+  is specified only by the executable parser; there is no separate proof
+  against the RFC grammar.
+- **Tests and mutations.** All 8 test functions passed (`bazel test
+  //response:response_test`). Ten deliberate changes were each rejected by
+  a named proof goal. P10 changes code and reference together to accept
+  truncated bodies; only the independent theorem catches it.
+
+The scanner is adapted from the proven HTTP head parser in
+[rattle-web](https://github.com/martinshane/rattle-web).
+
 ### `ffi_smoke`: C call with a named axiom (toolchain check, not TLS)
 
 Before any TLS code, `ffi_smoke/` checks the foreign-code path the TLS
@@ -176,10 +225,12 @@ on the first compiler run except for two things: a missing `Bool` import,
 which Codex itself flagged in prose after the code block and which was
 applied before compiling, and one test helper whose `split_at` call the
 compiler could not show was in bounds. That test now asserts the length
-first; no library contract changed.
+first; no library contract changed. The response parser's files
+compiled, proved and passed their tests on the first compiler run with
+no changes.
 
-Run `python3 -B tests/fixtures/urls.py` and
-`python3 -B tests/fixtures/requests.py` to check the expected answers.
+Run `python3 -B tests/fixtures/urls.py`, `requests.py` and `responses.py`
+to check the expected answers.
 Those commands do not execute the Rattle code. The Rattle test target
 and proof builds above check the implementation.
 
@@ -187,7 +238,8 @@ and proof builds above check the implementation.
 
 1. Bootstrap Rattle and obtain a verdict for a C call with an explicit axiom. *(done)*
 2. Fetch a bounded response through BearSSL and test certificate failures.
-3. Prove the URL *(done)*, request *(done)* and HTTP/1.1 response contracts, including
+3. Prove the URL *(done)*, request *(done)* and HTTP/1.1 response contracts *(head and
+   Content-Length framing done; chunked decoding open)*, including
    Content-Length and chunked response framing. Support GET and POST with
    validated caller-supplied headers and bounded POST bodies. Reject header
    injection and caller overrides of Host, Content-Length and Transfer-Encoding.
@@ -195,7 +247,8 @@ and proof builds above check the implementation.
 5. Demonstrate a public API request and automate independent proof checks.
    *(CI started: [GitHub Actions](.github/workflows/check.yml) rechecks the
    FFI-free crates from source with the public toolchain image on a free
-   runner; the first URL-only run took 14.5 minutes with one job.)*
+   runner; the URL-only run took 14.5 minutes and URL plus request took
+   12 minutes, with one job.)*
 
 ## Requirements
 

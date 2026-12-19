@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Header syntax, framing state and decimal accumulation.
+//!
+//! The scanning and OWS operations are adapted from
+//! martinshane/rattle-web http/src/fields.rt.
+
+use crate::{Framing, scan};
+
+ghost { from std.List use reverse };
+
+#[total]
+fn ows(b: u8) -> bool
+    ensures { result ≡ specs.ows b }
+{
+    b == b' ' || b == b'\t'
+}
+
+#[total]
+fn left(input: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.left_trim input.now }
+{
+    let mut rest = input;
+
+    'strip: loop {
+        let Some((b, later)) = rest.split_first() else {
+            return rest;
+        };
+
+        if !ows(*b) {
+            return rest;
+        }
+
+        rest = later;
+    }
+}
+
+#[total]
+fn right(input: &[u8]) -> &[u8]
+    ensures {
+        reverse result.now ≡ specs.left_trim (reverse input.now)
+    }
+{
+    let mut rest = input;
+
+    'strip: loop {
+        let Some((b, earlier)) = rest.split_last() else {
+            return rest;
+        };
+
+        if !ows(*b) {
+            return rest;
+        }
+
+        rest = earlier;
+    }
+}
+
+#[total]
+fn trim(input: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.trim input.now }
+{
+    right(left(input))
+}
+
+#[total]
+fn same_name(left: &[u8], right: &[u8]) -> bool
+    ensures { result ≡ specs.same_name left.now right.now }
+{
+    let mut a = left;
+    let mut b = right;
+
+    'compare: loop {
+        match a.split_first() {
+            None => return scan::empty(b),
+            Some((x, xs)) => {
+                let Some((y, ys)) = b.split_first() else {
+                    return false;
+                };
+
+                if !x.eq_ignore_ascii_case(y) {
+                    return false;
+                }
+
+                a = xs;
+                b = ys;
+            }
+        }
+    }
+}
+
+#[total]
+fn field_char(b: u8) -> bool
+    ensures { result ≡ specs.field_char b }
+{
+    b.is_ascii_alphanumeric() || scan::has(b"!#$%&'*+-.^_`|~", b)
+}
+
+#[total]
+fn field_chars(input: &[u8]) -> bool
+    ensures { result ≡ specs.every specs.field_char input.now }
+{
+    for &b in input {
+        if !field_char(b) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+pub fn value_chars(input: &[u8]) -> bool
+    ensures { result ≡ specs.every specs.value_char input.now }
+{
+    for &b in input {
+        if !ows(b) && !b.is_ascii_graphic() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Nonempty unsigned decimal with a bounded running accumulator.
+///
+/// This accepts leading zeroes without accumulating an unbounded
+/// integer. The largest intermediate is 10485769.
+#[total]
+pub fn number(input: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.number input.now }
+{
+    if scan::empty(input) {
+        return None;
+    }
+
+    let mut number = 0usize;
+
+    for &b in input {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+
+        let next = number * 10 + (b - b'0') as usize;
+
+        if next > 1048576 {
+            return None;
+        }
+
+        number = next;
+    }
+
+    Some(number)
+}
+
+/// Both framing headers consume the same single declaration slot.
+#[total]
+fn insert(old: Framing, next: Framing) -> Option<Framing>
+    ensures { result ≡ specs.insert old next }
+{
+    match old {
+        Framing::Absent => Some(next),
+        Framing::Fixed(_) => None,
+        Framing::Chunked => None,
+    }
+}
+
+#[total]
+fn classify(
+    old: Framing,
+    name: &[u8],
+    value: &[u8],
+) -> Option<Framing>
+    ensures {
+        result ≡ specs.classify old name.now value.now
+    }
+{
+    if same_name(name, b"content-length") {
+        return insert(old, Framing::Fixed(number(value)?));
+    }
+
+    if same_name(name, b"transfer-encoding") {
+        if !same_name(value, b"chunked") {
+            return None;
+        }
+
+        return insert(old, Framing::Chunked);
+    }
+
+    Some(old)
+}
+
+/// Validate the untrimmed name and value before interpreting framing.
+///
+/// A leading SP or HTAB cannot form a valid field name.
+/// This also rejects obsolete folded field lines.
+#[total]
+pub fn field(old: Framing, row: &[u8]) -> Option<Framing>
+    ensures { result ≡ specs.field old row.now }
+{
+    let (name, value) = scan::cut(row, b':')?;
+
+    if scan::empty(name) || !field_chars(name) || !value_chars(value) {
+        return None;
+    }
+
+    classify(old, name, trim(value))
+}

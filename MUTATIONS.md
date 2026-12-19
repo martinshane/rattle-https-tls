@@ -153,3 +153,45 @@ CR. A runtime fixture failure alone does not count as proof detection.
 
 Record the baseline commit, proof configuration, failing obligation
 and diagnostic for each completed mutation.
+
+## HTTP response head and framing
+
+Run on 2026-12-19 on the same kind of RunPod pod (`--config=recheck`
+build of `//response:response`). Each mutation was applied alone; the
+baseline was restored and rebuilt green afterwards (rc 0).
+
+Apply each mutation independently. For each replacement require
+exactly one occurrence of the old text in the specified file.
+
+| ID | File | Old text | New text | Expected detection | Status |
+|---|---|---|---|---|---|
+| P01 | `response/src/head.rt` | `!scan::same(version, b"HTTP/1.1")` | `!scan::same(version, b"HTTP/1.0")` | `head-status` exact protocol version | Rejected: `head-status` goals `returns-then-not-same` (line 52) and `returns` (line 57) |
+| P02 | `response/src/head.rt` | `raw.len() != 3` | `raw.len() != 2` | `head-checked_code` exact status width | Rejected: `head-checked_code` goal `returns-then-not-value_chars` (line 27) |
+| P03 | `response/src/scan.rt` | `has(row, b'\n')` | `has(row, b'\t')` | `scan-line` bare-LF exclusion | Rejected: `scan-line` goals `returns-then-not-prefix` (line 96) and `returns` (line 99) |
+| P04 | `response/src/head.rt` | `more(99, Framing::Absent, rest)` | `more(98, Framing::Absent, rest)` | `head-one` exact field budget | Rejected: `head-one` goals `returns-in_err-state` (line 198) and `returns` (line 200) |
+| P05 | `response/src/fields.rt` | `Framing::Fixed(_) => None,` | `Framing::Fixed(_) => Some(next),` | `fields-insert` duplicate CL and CL-before-TE rejection | Rejected: `fields-insert` goal `returns` (line 163) |
+| P06 | `response/src/fields.rt` | `Framing::Chunked => None,` | `Framing::Chunked => Some(next),` | `fields-insert` TE-before-CL and duplicate TE rejection | Rejected: `fields-insert` goal `returns` (line 163) |
+| P07 | `response/src/fields.rt` | `if next > 1048576 {` | `if next >= 1048576 {` | `fields-number` inclusive decimal bound | Rejected: `fields-number` goal `returns-then-next-ge1048576` (line 145) |
+| P08 | `response/src/lib.rt` | `Framing::Fixed(k) => n == k,` | `Framing::Fixed(k) => n >= k,` | `matches_length` rejection of surplus body bytes | Rejected: `matches_length` goal `returns` (line 110) |
+| P09 | `response/src/lib.rt` | `Framing::Absent => closed,` | `Framing::Absent => true,` | `matches_length` authenticated-close policy | Rejected: `matches_length` goal `returns` (line 110) |
+| P10 | `response/src/lib.rt` and `response/specs/Lib.antt` | See coordinated edits below | Permit short fixed-length bodies | Independent `length_exact` theorem in `response/specs/Safety.antt` | Rejected: `response/specs/Safety.antt:41` (`length_exact`): expected `eqb n k ≡ true`, got `matches_length closed (Fixed k) n ≡ true` |
+
+For P10 make both replacements together.
+
+| File | Old text | New text |
+|---|---|---|
+| `response/src/lib.rt` | `Framing::Fixed(k) => n == k,` | `Framing::Fixed(k) => n <= k,` |
+| `response/specs/Lib.antt` | `matches_length _ (Fixed k) n = eqb n k` | `matches_length _ (Fixed k) n = leb n k` |
+
+The coordinated implementation and executable specification now
+agree on accepting truncated fixed-length responses. The separate
+theorem still requires exact equality with the declared length.
+
+```bash
+bazel build --jobs=12 --config=recheck //response:response
+bazel test --jobs=12 --config=recheck //response:response_test --test_output=errors
+python3 -B tests/fixtures/responses.py
+```
+
+Chunked body decoding is a separate verification stage. Its planned
+fixtures establish no claim that this response parser decodes chunks.

@@ -1,0 +1,374 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Executable specification of a restricted HTTP/1.1 response parser.
+--
+-- Byte scanning and header syntax adapted from
+-- martinshane/rattle-web http/specs/Lib.antt.
+--
+-- The parser consumes a bounded sequence of informational heads and
+-- exactly one final response. Chunked framing is classified here.
+-- Decoding a chunked body belongs to a subsequent module.
+
+pub mod Safety
+
+from Prim.Native.Nat use suc, zero
+
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [],
+    cond, drop, eqb, false, leb, length, ltb,
+    not, take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌+◌, ◌-◌, ◌*◌,
+    ◌++◌, ◌∷◌
+
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.core.specs.Text.Char use
+    eq_ignore_ascii_case, is_ascii_alphanumeric,
+    is_ascii_digit, is_ascii_graphic
+from Rattle.core.specs.Sequences.Search use starts_with
+from std.List use reverse
+from text.TextBytes use bytes
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub max_head : ℕ
+max_head = 16384
+
+abbrev pub max_fields : ℕ
+max_fields = 100
+
+abbrev pub max_info : ℕ
+max_info = 8
+
+abbrev pub max_body : ℕ
+max_body = 1048576
+
+abbrev pub max_wire : ℕ
+max_wire = 1179648
+
+-- ---- Public models
+
+pub data Framing : Type 0 where
+  Absent : Framing
+  Fixed : ℕ → Framing
+  Chunked : Framing
+
+pub record Head : Type 0 where
+  pub status : ℕ
+  pub reason : Bytes
+  pub headers : Bytes
+  pub framing : Framing
+
+abbrev pub pack :
+    ℕ → Bytes → Bytes → Framing → Head
+pack code why fields mode =
+    record {
+      status = code;
+      reason = why;
+      headers = fields;
+      framing = mode;
+    }
+
+pub record Reply : Type 0 where
+  pub head : Head
+  pub body : Bytes
+
+abbrev pub reply : Head → Bytes → Reply
+reply h payload =
+    record {
+      head = h;
+      body = payload;
+    }
+
+-- ---- Byte-list operations
+
+abbrev pub same : Bytes → Bytes → Bool
+same = list_eq eqb
+
+abbrev pub same_name : Bytes → Bytes → Bool
+same_name = list_eq eq_ignore_ascii_case
+
+abbrev pub empty : Bytes → Bool
+empty [] = true
+empty (_ ∷ _) = false
+
+abbrev pub every : {A : Type 0} → (A → Bool) → List A → Bool
+every _ [] = true
+every f (x ∷ xs) = f x && every f xs
+
+abbrev pub contains : ℕ → Bytes → Bool
+contains _ [] = false
+contains b (x ∷ xs) = eqb b x || contains b xs
+
+abbrev pub cut : ℕ → Bytes → Option (Bytes × Bytes)
+cut _ [] = None
+cut sep (x ∷ xs) =
+    cond (eqb x sep) (Some ([], xs)) (
+      elim (cut sep xs) [
+        None ↦ None
+      | Some p ↦ Some (x ∷ p.0, p.1)
+      ])
+
+-- CRLF is mandatory. A bare LF before the first CR is invalid.
+
+abbrev pub line : Bytes → Option (Bytes × Bytes)
+line input =
+    elim (cut 13 input) [
+      None ↦ None
+    | Some p ↦
+        cond (not (contains 10 p.0) && starts_with eqb p.1 [ 10 ])
+          (Some (p.0, drop 1 p.1))
+          None
+    ]
+
+-- ---- Field syntax
+
+abbrev pub ows : ℕ → Bool
+ows b = eqb b 32 || eqb b 9
+
+abbrev pub left_trim : Bytes → Bytes
+left_trim [] = []
+left_trim (b ∷ rest) =
+    cond (ows b) (left_trim rest) (b ∷ rest)
+
+abbrev pub trim : Bytes → Bytes
+trim xs = reverse (left_trim (reverse (left_trim xs)))
+
+abbrev pub field_char : ℕ → Bool
+field_char b =
+    is_ascii_alphanumeric b
+    || contains b (bytes "!#$%&'*+-.^_`|~")
+
+abbrev pub value_char : ℕ → Bool
+value_char b = ows b || is_ascii_graphic b
+
+-- ---- Bounded decimal accumulation
+
+-- Leading zeroes are accepted. The accumulator is bounded after
+-- every digit, including for arbitrarily long decimal spellings.
+
+abbrev pub digits : ℕ → Bytes → Option ℕ
+digits n [] = Some n
+digits n (b ∷ rest) =
+    let next = n * 10 + (b - 48) in
+    cond (is_ascii_digit b && leb next max_body)
+      (digits next rest)
+      None
+
+abbrev pub number : Bytes → Option ℕ
+number xs = cond (empty xs) None (digits 0 xs)
+
+-- ---- Single framing declaration
+
+abbrev pub insert : Framing → Framing → Option Framing
+insert Absent next = Some next
+insert (Fixed _) _ = None
+insert Chunked _ = None
+
+abbrev pub classify :
+    Framing → Bytes → Bytes → Option Framing
+classify old name value =
+    cond (same_name name (bytes "content-length"))
+      (elim (number value) [
+        None ↦ None
+      | Some n ↦ insert old (Fixed n)
+      ])
+      (cond (same_name name (bytes "transfer-encoding"))
+        (cond (same_name value (bytes "chunked"))
+          (insert old Chunked)
+          None)
+        (Some old))
+
+abbrev pub field : Framing → Bytes → Option Framing
+field old row =
+    elim (cut 58 row) [
+      None ↦ None
+    | Some p ↦
+        cond (not (empty p.0)
+              && every field_char p.0
+              && every value_char p.1)
+          (classify old p.0 (trim p.1))
+          None
+    ]
+
+-- ---- Status line
+
+abbrev pub checked_code :
+    Bytes → Bytes → Option (ℕ × Bytes)
+checked_code raw why =
+    cond (eqb (length raw) 3 && every value_char why)
+      (elim (number raw) [
+        None ↦ None
+      | Some n ↦
+          cond (leb 100 n && leb n 599)
+            (Some (n, why))
+            None
+      ])
+      None
+
+abbrev pub status :
+    Bytes → Option (ℕ × Bytes)
+status row =
+    elim (cut 32 row) [
+      None ↦ None
+    | Some p ↦
+        cond (same p.0 (bytes "HTTP/1.1"))
+          (elim (cut 32 p.1) [
+            None ↦ None
+          | Some q ↦ checked_code q.0 q.1
+          ])
+          None
+    ]
+
+-- ---- Header block
+
+-- Zero remaining field slots still permits the terminating empty line.
+
+abbrev pub headers :
+    ℕ → Framing → Bytes → Option (Framing × Bytes)
+headers zero state rest =
+    elim (line rest) [
+      None ↦ None
+    | Some p ↦
+        cond (empty p.0) (Some (state, p.1)) None
+    ]
+headers (suc room) state rest =
+    elim (line rest) [
+      None ↦ None
+    | Some p ↦
+        cond (empty p.0)
+          (Some (state, p.1))
+          (elim (field state p.0) [
+            None ↦ None
+          | Some next ↦ headers room next p.1
+          ])
+    ]
+
+-- Informational responses and 204 have no framing declarations.
+-- The client cannot switch protocols.
+
+abbrev pub absent : Framing → Bool
+absent Absent = true
+absent (Fixed _) = false
+absent Chunked = false
+
+abbrev pub permitted : ℕ → Framing → Bool
+permitted code mode =
+    not (eqb code 101)
+    && (not (ltb code 200 || eqb code 204) || absent mode)
+
+-- The preserved raw headers include the CRLF after each field.
+-- The final blank line and the status line are excluded.
+
+abbrev pub assemble :
+    ℕ → Bytes → Bytes → Framing → Bytes
+    → Option (Head × Bytes)
+assemble code why rest state after =
+    cond (permitted code state
+          && leb (length after + 2) (length rest))
+      (Some
+        (pack code why
+          (take (length rest - length after - 2) rest)
+          state,
+         after))
+      None
+
+abbrev pub one :
+    Bytes → Option (Head × Bytes)
+one input =
+    elim (line input) [
+      None ↦ None
+    | Some p ↦
+        elim (status p.0) [
+          None ↦ None
+        | Some s ↦
+            elim (headers max_fields Absent p.1) [
+              None ↦ None
+            | Some f ↦ assemble s.0 s.1 p.1 f.0 f.1
+            ]
+        ]
+    ]
+
+-- ---- Informational responses
+
+-- The second result component is the number of bytes left in the
+-- bounded head window after the final empty line.
+
+abbrev pub sequence :
+    ℕ → Bytes → Option (Head × ℕ)
+sequence zero input =
+    elim (one input) [
+      None ↦ None
+    | Some p ↦
+        cond (leb 200 p.0.status)
+          (Some (p.0, length p.1))
+          None
+    ]
+sequence (suc room) input =
+    elim (one input) [
+      None ↦ None
+    | Some p ↦
+        cond (leb 200 p.0.status)
+          (Some (p.0, length p.1))
+          (sequence room p.1)
+    ]
+
+abbrev pub window : ℕ → ℕ
+window n = cond (ltb max_head n) max_head n
+
+abbrev pub locate :
+    ℕ → Option (Head × ℕ) → Option (Head × ℕ)
+locate _ None = None
+locate n (Some p) =
+    cond (leb p.1 n)
+      (Some (p.0, n - p.1))
+      None
+
+-- The body may extend beyond the window. Its start is an offset
+-- into the complete original input.
+
+abbrev pub parse_head :
+    Bytes → Option (Head × ℕ)
+parse_head input =
+    let n = window (length input) in
+    cond (leb (length input) max_wire)
+      (locate n (sequence max_info (take n input)))
+      None
+
+-- ---- Complete response framing
+
+-- closed means the transport established authenticated closure.
+
+abbrev pub matches_length :
+    Bool → Framing → ℕ → Bool
+matches_length closed Absent _ = closed
+matches_length _ (Fixed k) n = eqb n k
+matches_length _ Chunked _ = false
+
+-- 204 and 304 always consume zero body bytes.
+-- A 304 may have representation-length metadata.
+-- 205 has an empty payload under ordinary framing rules.
+
+abbrev pub body_ok :
+    Bool → ℕ → Framing → ℕ → Bool
+body_ok closed code mode n =
+    leb n max_body
+    && ((not (eqb code 205) || eqb n 0)
+        && cond (eqb code 204 || eqb code 304)
+             (eqb n 0)
+             (matches_length closed mode n))
+
+abbrev pub finish :
+    Bool → Bytes → Option (Head × ℕ) → Option Reply
+finish _ _ None = None
+finish closed input (Some p) =
+    let payload = drop p.1 input in
+    cond ((leb p.1 max_head && leb p.1 (length input))
+          && body_ok closed p.0.status p.0.framing
+               (length payload))
+      (Some (reply p.0 payload))
+      None
+
+abbrev pub parse : Bool → Bytes → Option Reply
+parse closed input =
+    finish closed input (parse_head input)

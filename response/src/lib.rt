@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Restricted HTTP/1.1 response parsing for GET and POST.
+//!
+//! All returned bytes borrow the original complete response.
+//! Informational responses are consumed before the final head.
+//!
+//! An ordinary chunked response is recognized by parse_head and
+//! rejected by the complete-response entry points until the
+//! chunked decoder is available.
+
+#![targets("x86_64-linux")]
+
+mod scan;
+mod fields;
+mod head;
+
+#[cfg(test)]
+mod tests;
+
+use std::marker::Model;
+
+/// The framing declaration found in the final head.
+#[derive(Clone, Copy)]
+pub enum Framing {
+    Absent,
+    Fixed(usize),
+    Chunked,
+}
+
+impl Model for Framing {
+    ghost Value = { specs.Framing };
+    ghost Absent = { specs.Absent };
+    ghost Fixed = { specs.Fixed };
+    ghost Chunked = { specs.Chunked };
+}
+
+/// The final HTTP/1.1 response head.
+///
+/// headers holds the original field lines, including their CRLFs.
+/// It excludes the status line and terminating blank line.
+#[derive(Clone, Copy)]
+pub struct Head<'a> {
+    pub status: u16,
+    pub reason: &'a [u8],
+    pub headers: &'a [u8],
+    pub framing: Framing,
+}
+
+impl<'a> Model for Head<'a> {
+    ghost Value = { specs.Head };
+
+    ghost Head = {
+        λ status reason headers framing.
+            specs.pack status reason.now headers.now framing
+    };
+}
+
+/// A response whose complete payload passed the framing checks.
+#[derive(Clone, Copy)]
+pub struct Response<'a> {
+    pub head: Head<'a>,
+    pub body: &'a [u8],
+}
+
+impl<'a> Model for Response<'a> {
+    ghost Value = { specs.Reply };
+
+    ghost Response = {
+        λ head body. specs.reply head body.now
+    };
+}
+
+/// Parse the final response head and report its ending offset.
+///
+/// The offset includes preceding informational heads. At most 16 KiB
+/// of the input is searched for response heads.
+#[total]
+pub fn parse_head(input: &[u8]) -> Option<(Head<'_>, usize)>
+    ensures { result ≡ specs.parse_head input.now }
+{
+    if input.len() > 1179648 {
+        return None;
+    }
+
+    let n = if input.len() > 16384 {
+        16384
+    } else {
+        input.len()
+    };
+
+    let window = input.split_at(n).0;
+    let (parsed, spare) = head::sequence(7, window)?;
+
+    if spare > n {
+        return None;
+    }
+
+    Some((parsed, n - spare))
+}
+
+#[total]
+fn matches_length(closed: bool, mode: Framing, n: usize) -> bool
+    ensures { result ≡ specs.matches_length closed mode n }
+{
+    match mode {
+        Framing::Absent => closed,
+        Framing::Fixed(k) => n == k,
+        Framing::Chunked => false,
+    }
+}
+
+#[total]
+fn body_ok(
+    closed: bool,
+    code: u16,
+    mode: Framing,
+    n: usize,
+) -> bool
+    ensures { result ≡ specs.body_ok closed code mode n }
+{
+    if n > 1048576 {
+        return false;
+    }
+
+    if code == 205 && n != 0 {
+        return false;
+    }
+
+    if code == 204 || code == 304 {
+        return n == 0;
+    }
+
+    matches_length(closed, mode, n)
+}
+
+#[total]
+fn finish<'a>(
+    closed: bool,
+    input: &'a [u8],
+    candidate: Option<(Head<'a>, usize)>,
+) -> Option<Response<'a>>
+    ensures {
+        result ≡ specs.finish closed input.now candidate
+    }
+{
+    let (parsed, used) = candidate?;
+
+    if used > 16384 || used > input.len() {
+        return None;
+    }
+
+    let body = input.split_at(used).1;
+
+    if !body_ok(closed, parsed.status, parsed.framing, body.len()) {
+        return None;
+    }
+
+    Some(Response { head: parsed, body })
+}
+
+/// Accept a complete independently framed response.
+///
+/// A fixed-length response must use exactly all the remaining bytes.
+/// An ordinary close-delimited response requires parse_closed.
+#[total]
+pub fn parse(input: &[u8]) -> Option<Response<'_>>
+    ensures { result ≡ specs.parse false input.now }
+{
+    finish(false, input, parse_head(input))
+}
+
+/// Accept a complete response after authenticated TLS closure.
+///
+/// The caller is responsible for establishing that the received
+/// buffer contains all application bytes through a valid TLS closure.
+/// A read error, timeout or exhausted receive buffer does not suffice.
+#[total]
+pub fn parse_closed(input: &[u8]) -> Option<Response<'_>>
+    ensures { result ≡ specs.parse true input.now }
+{
+    finish(true, input, parse_head(input))
+}

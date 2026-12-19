@@ -1,0 +1,99 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Adapted from martinshane/rattle-web http/proofs/Invariants.antt.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.response.crate.given use
+    fields-left-given,
+    fields-right-given,
+    fields-same_name-given,
+    fields-field_chars-given,
+    fields-value_chars-given,
+    fields-number-given
+
+from Rattle.response.specs use
+    Bytes, Framing, left_trim, same_name,
+    every, field_char, value_char, empty, digits
+
+from RattleOwnership.References use RefValue
+
+from RattleGenerated.Prelude use
+    Bool, false, length, ℕ,
+    ◌≡◌, ◌≤◌
+
+from std.List use reverse
+
+-- ---- Optional whitespace
+
+abbrev pub fields-left {𝓁} :
+    fields-left-given {𝓁, _}
+fields-left = record {
+  strip = λ now.
+      left_trim now.args.input.now ≡ left_trim now.rest.now;
+  strip-measure = λ now. length now.rest;
+}
+
+abbrev pub fields-right {𝓁} :
+    fields-right-given {𝓁, _}
+fields-right = record {
+  strip = λ now.
+      left_trim (reverse now.args.input.now)
+        ≡ left_trim (reverse now.rest.now);
+  strip-measure = λ now. length now.rest;
+}
+
+-- ---- Case-insensitive field names
+
+abbrev pub fields-same_name {𝓁} :
+    fields-same_name-given {𝓁, _}
+fields-same_name = record {
+  compare = λ now.
+      same_name now.args.left.now now.args.right.now
+        ≡ same_name now.a.now now.b.now;
+  compare-measure = λ now. length now.a;
+}
+
+-- ---- Field syntax
+
+abbrev pub fields-field_chars {𝓁} :
+    fields-field_chars-given {𝓁, _}
+fields-field_chars = record {
+  loop-b = λ now.
+      every field_char now.args.input.now
+        ≡ every field_char now.b-iterator;
+}
+
+abbrev pub fields-value_chars {𝓁} :
+    fields-value_chars-given {𝓁, _}
+fields-value_chars = record {
+  loop-b = λ now.
+      every value_char now.args.input.now
+        ≡ every value_char now.b-iterator;
+}
+
+-- ---- Decimal accumulator
+
+-- The checked accumulator makes multiplication and addition safe.
+-- The remaining digits determine precisely the same optional result.
+
+abbrev pub fields-number {𝓁} :
+    fields-number-given {𝓁, _}
+fields-number = record {
+  loop-b = λ now.
+      (empty now.args.input.now ≡ false)
+      × (now.number ≤ 1048576)
+      × (digits 0 now.args.input.now
+          ≡ digits now.number now.b-iterator);
+}
+
+-- ---- Recursive budgets
+
+abbrev pub head-more-size :
+    ℕ → Framing → RefValue Bytes → ℕ
+head-more-size extra _ _ = extra
+
+abbrev pub head-sequence-size :
+    ℕ → RefValue Bytes → ℕ
+head-sequence-size extra _ = extra

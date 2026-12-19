@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! HTTP/1.1 status lines and bounded response-head sequences.
+//!
+//! The decreasing field budget follows martinshane/rattle-web
+//! http/src/lib.rt.
+
+use crate::{Framing, Head, fields, scan};
+
+ghost { from Prim.Native.Nat use suc };
+
+#[total]
+fn checked_code<'a>(
+    raw: &[u8],
+    why: &'a [u8],
+) -> Option<(u16, &'a [u8])>
+    ensures {
+        elim result [
+          | Some it ↦
+              specs.checked_code raw.now why.now
+                ≡ Some (it.0, it.1.now)
+          | None ↦ specs.checked_code raw.now why.now ≡ None
+        ]
+    }
+{
+    if raw.len() != 3 || !fields::value_chars(why) {
+        return None;
+    }
+
+    let code = fields::number(raw)?;
+
+    if code < 100 || code > 599 {
+        return None;
+    }
+
+    Some((code as u16, why))
+}
+
+#[total]
+fn status(row: &[u8]) -> Option<(u16, &[u8])>
+    ensures {
+        elim result [
+          | Some it ↦
+              specs.status row.now ≡ Some (it.0, it.1.now)
+          | None ↦ specs.status row.now ≡ None
+        ]
+    }
+{
+    let (version, rest) = scan::cut(row, b' ')?;
+
+    if !scan::same(version, b"HTTP/1.1") {
+        return None;
+    }
+
+    let (digits, reason) = scan::cut(rest, b' ')?;
+
+    checked_code(digits, reason)
+}
+
+/// No remaining field slots. The blank line is mandatory.
+#[total]
+fn last(
+    state: Framing,
+    rest: &[u8],
+) -> Option<(Framing, &[u8])>
+    ensures {
+        elim result [
+          | Some it ↦
+              specs.headers 0 state rest.now
+                ≡ Some (it.0, it.1.now)
+          | None ↦ specs.headers 0 state rest.now ≡ None
+        ]
+    }
+{
+    let (row, later) = scan::line(rest)?;
+
+    if scan::empty(row) {
+        Some((state, later))
+    } else {
+        None
+    }
+}
+
+/// There is one field slot plus extra further slots.
+#[total]
+fn more(
+    extra: usize,
+    state: Framing,
+    rest: &[u8],
+) -> Option<(Framing, &[u8])>
+    ensures {
+        elim result [
+          | Some it ↦
+              specs.headers (suc extra) state rest.now
+                ≡ Some (it.0, it.1.now)
+          | None ↦ specs.headers (suc extra) state rest.now ≡ None
+        ]
+    }
+{
+    let (row, later) = scan::line(rest)?;
+
+    if scan::empty(row) {
+        return Some((state, later));
+    }
+
+    let next = fields::field(state, row)?;
+
+    if extra == 0 {
+        last(next, later)
+    } else {
+        more(extra - 1, next, later)
+    }
+}
+
+#[total]
+fn absent(mode: Framing) -> bool
+    ensures { result ≡ specs.absent mode }
+{
+    match mode {
+        Framing::Absent => true,
+        Framing::Fixed(_) => false,
+        Framing::Chunked => false,
+    }
+}
+
+#[total]
+fn permitted(code: u16, mode: Framing) -> bool
+    ensures { result ≡ specs.permitted code mode }
+{
+    if code == 101 {
+        return false;
+    }
+
+    if code < 200 || code == 204 {
+        return absent(mode);
+    }
+
+    true
+}
+
+/// Re-slice the original header block.
+///
+/// rest starts immediately after the status-line CRLF.
+/// after starts immediately after the terminating blank line.
+#[total]
+fn assemble<'a>(
+    code: u16,
+    why: &'a [u8],
+    rest: &'a [u8],
+    state: Framing,
+    after: &'a [u8],
+) -> Option<(Head<'a>, &'a [u8])>
+    ensures {
+        elim result [
+          | Some it ↦
+              specs.assemble code why.now rest.now state after.now
+                ≡ Some (it.0, it.1.now)
+          | None ↦
+              specs.assemble code why.now rest.now state after.now
+                ≡ None
+        ]
+    }
+{
+    if !permitted(code, state) || after.len() > rest.len() {
+        return None;
+    }
+
+    let consumed = rest.len() - after.len();
+
+    if consumed < 2 {
+        return None;
+    }
+
+    let headers = rest.split_at(consumed - 2).0;
+
+    let parsed = Head {
+        status: code,
+        reason: why,
+        headers,
+        framing: state,
+    };
+
+    Some((parsed, after))
+}
+
+/// Parse one complete head, including its empty terminating line.
+#[total]
+fn one(input: &[u8]) -> Option<(Head<'_>, &[u8])>
+    ensures {
+        elim result [
+          | Some it ↦ specs.one input.now ≡ Some (it.0, it.1.now)
+          | None ↦ specs.one input.now ≡ None
+        ]
+    }
+{
+    let (row, rest) = scan::line(input)?;
+    let (code, reason) = status(row)?;
+    let (state, after) = more(99, Framing::Absent, rest)?;
+
+    assemble(code, reason, rest, state, after)
+}
+
+/// No further informational responses are permitted.
+#[total]
+fn final_only(input: &[u8]) -> Option<(Head<'_>, usize)>
+    ensures { result ≡ specs.sequence 0 input.now }
+{
+    let (parsed, after) = one(input)?;
+
+    if parsed.status < 200 {
+        return None;
+    }
+
+    Some((parsed, after.len()))
+}
+
+/// Permit one informational head plus extra further informational heads.
+#[total]
+pub fn sequence(
+    extra: usize,
+    input: &[u8],
+) -> Option<(Head<'_>, usize)>
+    ensures {
+        result ≡ specs.sequence (suc extra) input.now
+    }
+{
+    let (parsed, after) = one(input)?;
+
+    if parsed.status >= 200 {
+        return Some((parsed, after.len()));
+    }
+
+    if extra == 0 {
+        final_only(after)
+    } else {
+        sequence(extra - 1, after)
+    }
+}

@@ -1,0 +1,148 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Independent payload bounds and framing consequences.
+--
+-- In particular, fixed-length completion requires equality with the
+-- declared length. The specification's executable comparison is not
+-- used in the statement of that property.
+
+from Rattle.response.specs use
+    Bytes, Framing, Absent, Fixed, Chunked,
+    Head, Reply, reply,
+    matches_length, body_ok,
+    parse_head, finish, parse
+
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, [],
+    cond, drop, eqb, false, leb, length, not,
+    take, true, ℕ, refl,
+    ◌&&◌, ◌||◌, ◌++◌,
+    ◌≡◌, ◌≢◌, ◌≤◌
+
+from native.Bool use eqb-eq-true_iff, leb-eq-true_iff
+from native.List use take-append-drop
+from std.Bool use and-eq-true_iff, true≢false
+from std.Option use none-ne-some, some-injective
+from std.Path use subst, sym
+
+-- ---- Ordinary body framing
+
+abbrev pub Exact : Bool → Framing → ℕ → Type 0
+Exact closed Absent _ = closed ≡ true
+Exact _ (Fixed k) n = n ≡ k
+Exact _ Chunked _ = ⊥
+
+pub length_exact :
+    (closed : Bool) (mode : Framing) (n : ℕ)
+    → matches_length closed mode n ≡ true
+    → Exact closed mode n
+length_exact closed Absent _ ok = ok
+length_exact _ (Fixed k) n ok =
+    (eqb-eq-true_iff n k).0 ok
+length_exact _ Chunked _ ok =
+    true≢false (sym ok)
+
+-- ---- Independently stated body properties
+
+abbrev pub BodySafe :
+    Bool → ℕ → Framing → ℕ → Type 0
+BodySafe closed code mode n =
+    (n ≤ 1048576)
+    × (code ≡ 204 → n ≡ 0)
+    × (code ≡ 304 → n ≡ 0)
+    × (code ≡ 205 → n ≡ 0)
+    × (code ≢ 204 → code ≢ 304 → Exact closed mode n)
+
+pub body_safe :
+    (closed : Bool) (code : ℕ) (mode : Framing) (n : ℕ)
+    → body_ok closed code mode n ≡ true
+    → BodySafe closed code mode n
+body_safe closed code mode n ok =
+    let reset = not (eqb code 205) || eqb n 0 in
+    let special = eqb code 204 || eqb code 304 in
+    let ordinary = matches_length closed mode n in
+    let framing = cond special (eqb n 0) ordinary in
+    let outer =
+        (and-eq-true_iff
+          (leb n 1048576)
+          (reset && framing)).0 ok in
+    let checks =
+        (and-eq-true_iff reset framing).0 outer.1 in
+    ((leb-eq-true_iff n 1048576).0 outer.0,
+     (λ e. grind only (e, checks.1)),
+     (λ e. grind only (e, checks.1)),
+     (λ e. grind only (e, checks.0)),
+     (λ a b.
+        length_exact closed mode n
+          (grind only (a, b, checks.1))))
+
+-- ---- Input decomposition
+
+-- The returned head agrees with the separately computed head.
+-- The body is the entire suffix from the reported offset.
+-- No byte after the body can have been silently discarded.
+
+abbrev pub Safe :
+    Bool → Bytes → Reply → Type 0
+Safe closed input r =
+    (position : Head × ℕ)
+    × (parse_head input ≡ Some position)
+    × (position.0 ≡ r.head)
+    × (position.1 ≤ 16384)
+    × (position.1 ≤ length input)
+    × (r.body ≡ drop position.1 input)
+    × (input ≡ take position.1 input ++ r.body)
+    × BodySafe closed r.head.status r.head.framing
+        (length r.body)
+
+accepted :
+    (b : Bool) (candidate r : Reply)
+    → cond b (Some candidate) None ≡ Some r
+    → (b ≡ true) × (candidate ≡ r)
+accepted true candidate r e =
+    (refl, some-injective candidate r e)
+accepted false _ r e =
+    absurd (none-ne-some r e)
+
+finish_safe :
+    (closed : Bool) (input : Bytes)
+    (candidate : Option (Head × ℕ)) (r : Reply)
+    → parse_head input ≡ candidate
+    → finish closed input candidate ≡ Some r
+    → Safe closed input r
+finish_safe _ _ None r _ e =
+    absurd (none-ne-some r e)
+finish_safe closed input (Some p) r parsed e =
+    let payload = drop p.1 input in
+    let bounded =
+        leb p.1 16384 && leb p.1 (length input) in
+    let good =
+        body_ok closed p.0.status p.0.framing
+          (length payload) in
+    let hit =
+        accepted (bounded && good)
+          (reply p.0 payload) r e in
+    let checks =
+        (and-eq-true_iff bounded good).0 hit.0 in
+    let sizes =
+        (and-eq-true_iff
+          (leb p.1 16384)
+          (leb p.1 (length input))).0 checks.0 in
+    let base : Safe closed input (reply p.0 payload) =
+        (p,
+         parsed,
+         refl,
+         (leb-eq-true_iff p.1 16384).0 sizes.0,
+         (leb-eq-true_iff p.1 (length input)).0 sizes.1,
+         refl,
+         sym (take-append-drop p.1 input),
+         body_safe closed p.0.status p.0.framing
+           (length payload) checks.1) in
+    subst (Safe closed input) hit.1 base
+
+pub parse_safe :
+    (closed : Bool) (input : Bytes) (r : Reply)
+    → parse closed input ≡ Some r
+    → Safe closed input r
+parse_safe closed input r e =
+    finish_safe closed input (parse_head input) r refl e
