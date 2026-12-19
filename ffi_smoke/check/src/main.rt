@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Conditional-verdict consumer of the smoke library.
+//!
+//! Exit status zero requires both a successful exchange with the
+//! expected bytes and a rejected exchange with insufficient space.
+
+#![targets("x86_64-linux")]
+
+use ffi_smoke::exchange;
+
+#[never_panics]
+fn main() -> u8 {
+    let mut out = [0xa5u8; 8];
+    let expected: &[u8] = b"\x12\x34abc";
+
+    let (count, result) = exchange(b"abc", 0x1234, &mut out);
+
+    let Some(bytes) = result else {
+        return 1;
+    };
+
+    if count != 5 || bytes != expected {
+        return 2;
+    }
+
+    let mut short = [0u8; 4];
+    let (error, failed) = exchange(b"abc", 0x1234, &mut short);
+
+    if error != -1 || failed.is_some() {
+        return 3;
+    }
+
+    0
+}

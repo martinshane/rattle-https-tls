@@ -14,6 +14,14 @@ build:recheck --define=checked=off
 # Serialize Bazel actions on smaller machines.
 build:small --jobs=1
 
+# The root module registers only the pinned Rust nightly (MODULE.bazel),
+# as upstream does (rattle/.bazelrc:4). Every build selects it, because the
+# prover's own targets resolve a Rust toolchain too, not only foreign code.
+build --@rules_rust//rust/toolchain/channel=nightly
+
+# Kept as a no-op alias so older commands keep working.
+build:foreign --@rules_rust//rust/toolchain/channel=nightly
+
 # Match the local Rattle checkout's build options, if present.
 try-import %workspace%/../rattle/rattle/user.bazelrc
 

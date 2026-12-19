@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+cc_library(
+    name = "smoke_c",
+    srcs = ["smoke.c"],
+)
+
+rattle_library(
+    name = "ffi_smoke",
+    cc_deps = [":smoke_c"],
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "ffi_smoke_test",
+    size = "small",
+    crate = ":ffi_smoke",
+    cc_deps = [],
+    axioms = ["ffi_smoke::ffi::smoke_exchange"],
+)

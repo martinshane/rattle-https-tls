@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Exercise the external-module C ABI and conditional-verdict path.
+//!
+//! The foreign declaration is private to this crate.
+//! The public adapter exposes the signed status and only the
+//! corresponding successful prefix of the caller's buffer.
+
+#![targets("x86_64-linux")]
+
+mod ffi;
+
+#[cfg(test)]
+mod tests;
+
+/// Interpret a signed count under the foreign upper-bound contract.
+///
+/// Adapted from anthropics/rattle
+/// rattle/library/std/tests/system/replies/src/lib.rt.
+#[total]
+fn prefix(count: i64, out: &[u8]) -> Option<&[u8]>
+    requires { count ≤ℤ pos (length out.now) }
+    ensures {
+        elim result [
+          None ↦ count <ℤ pos 0
+        | Some bytes ↦
+            (count ≡ pos (length bytes.now))
+            × (length bytes.now ≤ length out.now)
+            × (bytes.now ≡ take (length bytes.now) out.now)
+        ]
+    }
+{
+    if count < 0 {
+        return None;
+    }
+
+    Some(out.split_at(count as usize).0)
+}
+
+/// Return the signed status and the written prefix on success.
+///
+/// -1 is the C smoke implementation's insufficient-space error.
+/// -2 denotes an invalid host length or a zero port.
+/// -3 denotes a nonnegative count exceeding the supplied capacity.
+///
+/// A successful prefix may be empty. Its contents remain unspecified
+/// by the foreign contract.
+#[never_panics]
+pub fn exchange<'a>(
+    host: &[u8],
+    port: u16,
+    out: &'a mut [u8],
+) -> (i64, Option<&'a [u8]>)
+    ensures size {
+        length out.new ≡ length out.old
+    }
+    ensures reported {
+        elim result.1 [
+          None ↦ result.0 <ℤ pos 0
+        | Some bytes ↦
+            (result.0 ≡ pos (length bytes.now))
+            × (length bytes.now ≤ length out.old)
+            × (bytes.now ≡ take (length bytes.now) out.new)
+        ]
+    }
+{
+    if host.len() == 0 || host.len() > 253 || port == 0 {
+        return (-2, None);
+    }
+
+    let count = ffi::smoke_exchange(host, port, out);
+
+    // Defensive check at the trust boundary. On this target every
+    // nonnegative i64 fits in usize.
+    if count >= 0 && (count as usize) > out.len() {
+        return (-3, None);
+    }
+
+    (count, prefix(count, out))
+}

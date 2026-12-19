@@ -75,3 +75,45 @@ bazel build --jobs=12 --config=recheck //url/grammar:url_grammar
 | Independent safety theorem | Passes as part of `//url:url` (`url/specs/Safety.antt`) |
 | Grammar equivalence theorem | `bazel build //url/grammar:url_grammar` passes |
 | Mutations detected | 8 of 8 (U01–U08) |
+
+## FFI smoke adapter
+
+Apply each implementation mutation independently to
+`ffi_smoke/src/lib.rt`, leaving its contracts unchanged.
+
+| ID | Function | Mutation | Expected detection | Status |
+|---|---|---|---|---|
+| F01 | `prefix` | Replace `Some(out.split_at(count as usize).0)` with `Some(out)` | Exact reported-length clause | Rejected: `prefix` goal `returns` (line 37) |
+| F02 | `prefix` | Change `.0` to `.1` after `split_at` | Exact length or prefix-content clause | Rejected: `prefix` goal `returns` (line 37) |
+| F03 | `prefix` | Change `count < 0` to `count <= 0` | The `None` branch requires a strictly negative count | Rejected: `prefix` goal `returns-then-count-le0` (line 34) |
+
+Run each with the following command.
+
+```bash
+bazel build --jobs=12 --config=recheck --config=foreign //ffi_smoke:ffi_smoke
+```
+
+The proof permits a zero-byte success even though the current C pattern
+always writes at least three bytes on success. F03 checks that the
+adapter handles every result admitted by the foreign contract.
+
+## Foreign axiom enforcement
+
+These checks exercise build and verdict enforcement separately from
+the adapter's functional proofs.
+
+| ID | Target | Mutation | Expected detection | Status |
+|---|---|---|---|---|
+| A01 | `//ffi_smoke/check:smoke` | Remove the `axioms` attribute | Bazel refuses a proved foreign binary without named axioms | Rejected: `smoke calls foreign code, so it needs either foreign axioms or proved = False` |
+| A02 | `//ffi_smoke/check:smoke` | Replace the allowed function with `ffi_smoke::ffi::wrong_name` | The compiler rejects the actual import as an unlisted axiom | Rejected: `the program takes the contract of ffi_smoke::ffi::smoke_exchange as an axiom, and no --axiom allows that` |
+
+```bash
+bash scripts/check-axiom-rejection.sh
+```
+
+The script checks a working copy of the consumer in a temporary
+package and requires the expected diagnostic in each failing build.
+
+Changing C alone may violate a foreign axiom without producing a
+Rattle proof failure. C behavior is covered separately by runtime
+tests and review of the trusted implementation.

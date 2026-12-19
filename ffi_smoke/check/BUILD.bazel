@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "smoke",
+    cc_deps = [],
+    axioms = ["ffi_smoke::ffi::smoke_exchange"],
+    deps = [
+        "//ffi_smoke:ffi_smoke",
+        "@rattle//library/std",
+    ],
+)
