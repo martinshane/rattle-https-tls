@@ -178,6 +178,7 @@ fn path_cases() {
 fn query_cases() {
     queried(b"https://x?", b"x", b"x", 443, b"/", b"");
     queried(b"https://x/?", b"x", b"x", 443, b"/", b"");
+    queried(b"https://x?+", b"x", b"x", 443, b"/", b"+");
     queried(b"https://x?a=b+c", b"x", b"x", 443, b"/", b"a=b+c");
     queried(b"https://x/a?x=%26&y=%23", b"x", b"x", 443, b"/a", b"x=%26&y=%23");
     queried(b"https://x/a??b?c", b"x", b"x", 443, b"/a", b"?b?c");

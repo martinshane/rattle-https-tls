@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The URL parser is proven (see [What is proven so far](#what-is-proven-so-far)). The request builder, response parser, JSON parser and TLS layer are not yet implemented, so this library cannot make an HTTPS request yet. Rattle itself is an unaudited research preview.
+> **Status: early work in progress.** The URL parser is proven, and a C call from this module links and gets a verdict that names its one foreign axiom (see [What is proven so far](#what-is-proven-so-far)). The request builder, response parser, JSON parser and TLS layer are not yet implemented, so this library cannot make an HTTPS request yet. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -83,15 +83,38 @@ What the compiler checked (upstream rev `3237c149`, `--define=checked=off`):
   concatenation-based decomposition grammar describes every byte of it
   (soundness and completeness).
 - **Tests and mutations.** All 12 test functions passed (`bazel test
-  //url:url_test`). The 125 byte-input cases include 117 literals and
+  //url:url_test`). The 126 byte-input cases include 118 literals and
   eight generated boundary cases. Eight deliberate changes, including a
   coordinated change to both code and reference that lets CR through, are
   each rejected by a named proof goal: see [MUTATIONS.md](MUTATIONS.md).
+  The proofs caught all eight before the tests were extended; afterwards a
+  one-byte query test (`https://x?+`) was added so the test suite alone
+  also distinguishes mutation U06.
 
 These are library proofs about Rattle's intermediate representation (MIR).
 The `url` crate has no foreign code, but a library build alone does not
 establish an executable-level guarantee. That requires a verified whole
 program under [Rattle's threat model](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md#L57).
+
+### `ffi_smoke`: C call with a named axiom (toolchain check, not TLS)
+
+Before any TLS code, `ffi_smoke/` checks the foreign-code path the TLS
+layer will use: a 20-line C function with the same argument shape as the
+planned `https_exchange` (input slice, port, output buffer, signed count),
+declared in Rattle with a contract, behind a proven safe adapter that
+returns only the written prefix. The consumer binary's verdict is
+**conditional**: it holds only if the C function honors its contract,
+and the verdict file names exactly that one axiom
+([`ffi_smoke/expected.verdict.axioms`](ffi_smoke/expected.verdict.axioms),
+compared by `scripts/check-axioms.sh`). A build without the `axioms`
+attribute, or naming a different function, is refused. Three adapter
+mutations are rejected by proofs. Changing the C code alone is not caught
+by any proof; that is what "trusted" means here. See [TRUST.md](TRUST.md).
+
+Linking C from a module outside the Rattle repository needed one setup
+step the URL crate did not: the root `MODULE.bazel` must register Rattle's
+pinned Rust nightly toolchain itself, because Rattle links even C-only
+programs through a generated Rust image.
 
 ### How the AI collaboration was checked
 
@@ -110,7 +133,7 @@ and proof builds above check the implementation.
 
 ## Milestones
 
-1. Bootstrap Rattle *(done)* and obtain a verdict for a C call with an explicit axiom *(next)*.
+1. Bootstrap Rattle and obtain a verdict for a C call with an explicit axiom. *(done)*
 2. Fetch a bounded response through BearSSL and test certificate failures.
 3. Prove the URL *(done)*, request and HTTP/1.1 response contracts, including
    Content-Length and chunked response framing. Support GET and POST with
