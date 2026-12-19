@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings with the short escapes (`\n`, `\"` and so on) are proven, while `\uXXXX` escapes, arrays and objects are not done yet. The demo programs are not done yet. Rattle itself is an unaudited research preview.
+> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, while arrays and objects are not done yet. The demo programs are not done yet. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -29,7 +29,7 @@ The current scope assumes caller-supplied serialized JSON. JSON encoding and str
 | URL parsing (`https://` only, DNS hostnames, port, path, query) | **Proven** in Rattle, FFI-free (`url/`) |
 | GET and POST request construction (validated headers, bounded POST bodies) | **Proven** in Rattle, FFI-free (`request/`) |
 | HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | **Proven** in Rattle, FFI-free (`response/`) |
-| JSON parsing | **In progress:** non-string values (`null`, `true`, `false`, numbers) and strings with short escapes proven in Rattle, FFI-free (`json/`); `\uXXXX` escapes, arrays and objects planned |
+| JSON parsing | **In progress:** non-string values (`null`, `true`, `false`, numbers) and strings (short and `\uXXXX` escapes) proven in Rattle, FFI-free (`json/`); arrays, objects and key lookup planned |
 | TLS 1.2, certificate and hostname validation | Trusted BearSSL 0.6 (sha256-pinned) and configuration; runtime-tested, not proven |
 | Socket I/O and TLS integration | Trusted C wrapper (`tls/c/`), one named axiom; runtime-tested, not proven |
 
@@ -252,10 +252,8 @@ sets `checked=off`):
 exactly one JSON string, optionally surrounded by JSON whitespace, and
 returns the decoded text. The bytes between the quotation marks must be
 valid UTF-8 (checked strictly) with no raw control bytes below 0x20. The
-eight short escapes `\" \\ \/ \b \f \n \r \t` are decoded. `\uXXXX`
-escapes are **not** decoded yet: `"\u0041"` is rejected for now (the
-tests mark this case as deferred), while `"\\u0041"` is accepted and
-gives the six characters `\u0041`. Limits: at most 262,144 bytes between
+eight short escapes `\" \\ \/ \b \f \n \r \t` are decoded, and (since the third piece,
+below) so are `\uXXXX` escapes. Limits: at most 262,144 bytes between
 the quotation marks and 1 MiB of input in total.
 
 What the compiler checked (same setup as above):
@@ -285,6 +283,48 @@ What the compiler checked (same setup as above):
   SHA-256 and compared byte for byte against the upstream archive. The
   Python script checks expected answers only; it does not run the Rattle
   code.
+
+### `json`: third piece, `\uXXXX` escapes and surrogate pairs
+
+`parse_string` now also decodes `\u` followed by exactly four hexadecimal
+digits (either case) into the UTF-8 bytes of that character, and an
+immediately adjacent pair such as `\uD834\uDD1E` into one supplementary
+character (here U+1D11E). A lone or reversed surrogate (`\uDC00`,
+`\uD800\uD800`), anything between the two halves of a pair (even a
+space), a non-hexadecimal digit and a short spelling like `\u000` are
+rejected. Decoded bytes are never read again: `"\u005cu0041"` gives the
+six characters `\u0041`, not `A`.
+
+What the compiler checked (same setup as above):
+
+- **Exact result.** The new hexadecimal reader, the pair handling and
+  the changed decoder loop return exactly what the executable
+  specification ([`json/specs/Unicode.antt`](json/specs/Unicode.antt))
+  returns. Turning a number into a character uses the standard library's
+  checked `char::from_u32`, and the UTF-8 bytes come from its
+  `encode_utf8`, whose contract is upstream's UTF-8 specification.
+- **Independent theorem.** The same `parse_string_sound` statement still
+  holds. Its decoding relation gained two separately written cases
+  ([`json/specs/UnicodeGrammar.antt`](json/specs/UnicodeGrammar.antt)):
+  one escaped non-surrogate character, and one surrogate pair whose value
+  is computed with upstream's own UTF-16 formula
+  (`Rattle.core.specs.Text.Utf16.joined`), not the parser's arithmetic.
+  Still soundness only.
+- **Tests and mutations.** All 11 JSON test functions passed; the string
+  catalog test holds 25 more cases. Fourteen deliberate changes (E01–E14,
+  [MUTATIONS.md](MUTATIONS.md)) were each rejected by a named proof goal,
+  and S01–S11 and J01–J10 were rerun and rejected again. E14 changes the
+  pair arithmetic in the code and the executable specification together
+  (so `\uD800\uDC00` would give U+FFFF instead of U+10000); only the
+  comparison with upstream's formula catches it.
+- **Fixtures.** `json_cases.py` now checks 100 string cases (39 decoded,
+  61 rejected, none deferred). The JSONTestSuite surrogate-pair file is
+  now an ordinary accepted case (44 upstream files, hashes unchanged).
+  The extra Unicode boundary cases are written by us, not taken from
+  JSONTestSuite.
+- **How it was written.** Codex wrote the files in one round as an edit
+  script that checks the SHA-256 of every file it changes; they compiled
+  and proved on the first build with no edits.
 
 ### `tls`: HTTPS transport (trusted C, conditional verdict)
 
@@ -403,7 +443,7 @@ and proof builds above check the implementation.
    validated caller-supplied headers and bounded POST bodies. Reject header
    injection and caller overrides of Host, Content-Length and Transfer-Encoding.
 4. Specify and prove a bounded JSON parser. *(in progress: non-string values and
-   strings with short escapes done; `\uXXXX` escapes, arrays, objects and key lookup next)*
+   strings with short and `\uXXXX` escapes done; arrays, objects and key lookup next)*
 5. Demonstrate a public API request and automate independent proof checks.
    *(CI started: [GitHub Actions](.github/workflows/check.yml) rechecks the
    FFI-free crates from source with the public toolchain image on a free

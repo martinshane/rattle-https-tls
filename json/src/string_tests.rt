@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! JSON session-2 string fixtures.
+//! JSON string fixtures.
 //!
 //! The independent oracle reads the literal catalog between markers.
 //! Projected single-element array fixtures retain their original
@@ -17,14 +17,6 @@ fn string(raw: &[u8], expected: &[u8]) {
 }
 
 fn bad(raw: &[u8]) {
-    assert!(parse_string(raw).is_none());
-}
-
-/// Valid Unicode escapes deliberately excluded from session 2.
-///
-/// The independent oracle checks their eventual expected UTF-8 bytes.
-/// Session 3 will replace these calls with successful string tests.
-fn deferred(raw: &[u8], _future: &[u8]) {
     assert!(parse_string(raw).is_none());
 }
 
@@ -53,7 +45,7 @@ fn literal_catalog() {
     // Old upstream projections and the BOM object outside this API.
     bad(b"\"\\ud800\"");
     bad(b"\"\\uDFAA\"");
-    deferred(b"\"\\uD801\\udc37\"", b"\xf0\x90\x90\xb7");
+    string(b"\"\\uD801\\udc37\"", b"\xf0\x90\x90\xb7");
     bad(b"\xef\xbb\xbf{}");
 
     // Boundaries and all eight short escapes independently.
@@ -75,10 +67,35 @@ fn literal_catalog() {
     string(b"\"\xf0\x90\x80\x80\"", b"\xf0\x90\x80\x80");
     string(b"\"\xed\x9f\xbf\xee\x80\x80\"", b"\xed\x9f\xbf\xee\x80\x80");
 
-    // Session 3 will turn these valid escapes into successes.
-    deferred(b"\"\\u0041\"", b"A");
-    deferred(b"\"\\u0000\"", b"\x00");
-    deferred(b"\"\\uD83D\\uDE00\"", b"\xf0\x9f\x98\x80");
+    // Unicode escapes, scalar boundaries and pair adjacency.
+    string(b"\"\\uD7FF\"", b"\xed\x9f\xbf");
+    string(b"\"\\uE000\"", b"\xee\x80\x80");
+    string(b"\"\\uFFFF\"", b"\xef\xbf\xbf");
+    string(b"\"\\uD800\\uDC00\"", b"\xf0\x90\x80\x80");
+    string(b"\"\\uDBFF\\uDFFF\"", b"\xf4\x8f\xbf\xbf");
+    string(b"\"\\ud834\\udd1e\"", b"\xf0\x9d\x84\x9e");
+    string(b"\"\\u007F\\u0080\\u07ff\\u0800\"", b"\x7f\xc2\x80\xdf\xbf\xe0\xa0\x80");
+    string(b"\"\\u00e9\\u00E9\"", b"\xc3\xa9\xc3\xa9");
+    string(b"\"\\u0022\\u005cu0041\"", b"\x22\x5cu0041");
+    string(b"\"x\\n\\uD800\\udc00\\u0041y\"", b"x\n\xf0\x90\x80\x80Ay");
+    bad(b"\"\\uDC00\"");
+    bad(b"\"\\uDFFF\"");
+    bad(b"\"\\uDBFF\"");
+    bad(b"\"\\uD800\\uD800\"");
+    bad(b"\"\\uD800\\uE000\"");
+    bad(b"\"\\uD800 \\uDC00\"");
+    bad(b"\"\\uD800\\n\\uDC00\"");
+    bad(b"\"\\uD800\\uDC0\"");
+    bad(b"\"\\uD800\\uDC0g\"");
+    bad(b"\"\\U0041\"");
+    bad(b"\"\\u+001\"");
+    bad(b"\"\\u 041\"");
+    bad(b"\"\\u\"");
+    bad(b"\"\\u000\"");
+    bad(b"\"\\uD800\\uDC00\\uDC00\"");
+    string(b"\"\\u0041\"", b"A");
+    string(b"\"\\u0000\"", b"\x00");
+    string(b"\"\\uD83D\\uDE00\"", b"\xf0\x9f\x98\x80");
 
     bad(b"");
     bad(b"\t\r\n ");

@@ -9,7 +9,11 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
+from Prim.Native.Nat use suc
+from Rattle.json.specs.Unicode use hex_digits
+
 from Rattle.json.crate.given use
+    unicode-digits-given,
     scan-left-given,
     scan-digits-given,
     scan-tail-given,
@@ -20,7 +24,7 @@ from Rattle.json.specs use
     left, digits, tail
 
 from Rattle.json.specs.Strings use
-    closing, run
+    closing, run, pump
 
 from RattleGenerated.Prelude use
     [], false, length, ◌≡◌
@@ -49,6 +53,14 @@ scan-tail = record {
   strip-measure = λ now. length now.rest;
 }
 
+abbrev pub unicode-digits {𝓁} :
+    unicode-digits-given {𝓁, _}
+unicode-digits = record {
+  loop-b = λ now.
+      hex_digits 0 now.args.input.now
+        ≡ hex_digits now.n now.b-iterator;
+}
+
 -- A pending escape changes how the next quotation mark is read.
 
 abbrev pub strings-closing {𝓁} :
@@ -66,7 +78,8 @@ strings-closing = record {
 abbrev pub strings-unescape {𝓁} :
     strings-unescape-given {𝓁, _}
 strings-unescape = record {
-  loop-b = λ now.
+  walk = λ now.
       run now.args.raw.now false []
-        ≡ run now.b-iterator now.pending now.out;
+        ≡ pump (suc now.left) now.rest.now now.pending now.out;
+  walk-measure = λ now. now.left;
 }

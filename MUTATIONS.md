@@ -394,3 +394,48 @@ the `line_feed` step of the control-escape correspondence proof.
 
 S08 changes the private decoder; a complete public input with an
 unfinished escape is also rejected earlier, by the closing-quote scan.
+
+## JSON: `\uXXXX` escapes and surrogate pairs (session 3)
+
+Run 2026-12-19 on the same x86-64 RunPod CPU pod, upstream `3237c149`,
+`bazel build --config=recheck --jobs=12 //json:json`, applying the
+edits in `tests/mutations/json-unicode.json` one row at a time (each
+edit site matched exactly once; baseline restored and rebuilt green,
+rc 0, after the run). Because the decoder loop changed, S01–S11 and
+J01–J10 were rerun on the new baseline and were all rejected again
+(S07 now fails at `walk-preserved-2`, S08 at `returns`).
+
+The string decoder now accepts `\u` followed by four hexadecimal
+digits for non-surrogate BMP scalars, and an immediately adjacent
+high-surrogate/low-surrogate escape pair for supplementary scalars.
+An isolated or reversed surrogate, a missing second `\u`, a
+non-hexadecimal digit or an incomplete escape is rejected. Decoded bytes
+are never rescanned (`"\u005cu0041"` gives the six characters `\u0041`).
+
+The independent decoding relation gains separate `unicode_scalar` and
+`surrogate_pair` constructors; the pair case uses upstream's
+`Rattle.core.specs.Text.Utf16.joined` formula, not the implementation's
+arithmetic, and the encoded bytes come from upstream's
+`Rattle.core.specs.Text.Utf8.encode`.
+
+| ID | Change | Intended check | Result |
+|---|---|---|---|
+| E01 | Lowercase hexadecimal letters start at 9 | `unicode-nibble` exact result | Rejected: `unicode-nibble` goal `returns` (unicode.rt line 25) |
+| E02 | Reject accumulator 4095 before its final digit | `unicode-digits` exact accumulator | Rejected: `unicode-digits` goal `returns-then-n-gt4094` (unicode.rt line 36) |
+| E03 | Multiply the hexadecimal accumulator by 15 | `unicode-digits` loop invariant | Rejected: `unicode-digits` goal `loop-b-preserved` (unicode.rt line 34) |
+| E04 | Require more than four remaining bytes for one unit | `unicode-quad` exact result | Rejected: `unicode-quad` goal `returns-then-len-le4` (unicode.rt line 55) |
+| E05 | Consume three digits instead of four | `unicode-quad` exact value and suffix | Rejected: `unicode-quad` goal `returns` (unicode.rt line 61) |
+| E06 | Exclude high surrogate DBFF | `unicode-read` exact result | Rejected: `unicode-read` goal `returns` (unicode.rt line 134) |
+| E07 | Exclude scalar E000 | `unicode-read` exact result | Rejected: `unicode-read` goal `returns` (unicode.rt line 134) |
+| E08 | Require uppercase U in the second escape marker | `unicode-pair` exact result | Rejected: `unicode-pair` goal `returns-then-not-same` (unicode.rt line 101) |
+| E09 | Exclude low surrogate DC00 | `unicode-pair` exact result | Rejected: `unicode-pair` goal `returns-then-low-gt57343` (unicode.rt line 107) |
+| E10 | Exclude low surrogate DFFF | `unicode-pair` exact result | Rejected: `unicode-pair` goal `returns-then-low-ge57343` (unicode.rt line 107) |
+| E11 | Dispatch Unicode escapes on uppercase U | `strings-unescape` decoder | Rejected: `strings-unescape` goal `walk-preserved` (strings.rt line 154) |
+| E12 | Resume at the hexadecimal digits already consumed | `strings-unescape` loop invariant | Rejected: `strings-unescape` goal `walk-preserved` (strings.rt line 154) |
+| E13 | Append an extra NUL after each encoded scalar | `unicode-emit` exact output | Rejected: `unicode-emit` goal `returns` (unicode.rt line 145) |
+| E14 | Coordinated: surrogate offset 65536 → 65535 in both the code and the executable specification | Independent `combine_exact` (upstream `Utf16.joined`) | Rejected: `json/specs/UnicodeGrammar.antt:145:26` (`combine_exact`), "the two types differ only where one has `65536` (expected) and the other has `65535` (found)" |
+
+E14 is the paired change: with code and executable specification
+changed the same way (D800 DC00 would become U+FFFF instead of U+10000),
+every exact-result goal still holds, and only the separate
+correspondence to upstream's UTF-16 formula fails.

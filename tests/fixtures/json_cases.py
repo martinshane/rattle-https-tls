@@ -17,13 +17,12 @@ String session 2 adds json_strings.txt alongside json_suite.txt.
 See JSONTestSuite.LICENSE for the upstream MIT license.
 
 The Python oracle already describes the intended document profile.
-The Rattle string subset temporarily excludes Unicode escapes.
+The Rattle string parser accepts scalar escapes and adjacent surrogate pairs.
 """
 
 import ast
 import hashlib
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -172,7 +171,7 @@ def atom(raw):
 
 
 def string_result(raw):
-    """Expected result for the session-2 string entry point."""
+    """Expected result for the string entry point."""
 
     try:
         value = decode(raw)
@@ -181,11 +180,6 @@ def string_result(raw):
 
     if type(value) is not str:
         return ("bad",)
-
-    # Only inspect escapes after the independent decoder accepted.
-    # Each pair of backslashes consumes one token here.
-    if b"\\u" in re.findall(rb"\\.", raw):
-        return ("deferred", value.encode("utf-8"))
 
     return ("string", value.encode("utf-8"))
 
@@ -254,8 +248,8 @@ def suite(lines, atoms, strings, checkout=None):
     found = set()
 
     # Complete atoms, projected atoms, complete strings, projected
-    # strings, deferred Unicode pair, outside-domain BOM object.
-    counts = [0, 0, 0, 0, 0, 0]
+    # strings, outside-domain BOM object.
+    counts = [0, 0, 0, 0, 0]
 
     for line in lines:
         name, digest, text = line.split()
@@ -292,7 +286,7 @@ def suite(lines, atoms, strings, checkout=None):
         if name == "i_structure_UTF-8_BOM_empty_object.json":
             if strings.get(raw) != ("bad",):
                 raise AssertionError(name)
-            counts[5] += 1
+            counts[4] += 1
             continue
 
         projected = raw.startswith(b"[")
@@ -304,13 +298,7 @@ def suite(lines, atoms, strings, checkout=None):
 
         if "_string_" in name or name == "y_structure_lonely_string.json":
             result = strings[part]
-
-            if result[0] == "deferred":
-                if name != "y_string_accepted_surrogate_pair.json":
-                    raise AssertionError(name)
-                counts[4] += 1
-            else:
-                counts[2 + int(projected)] += 1
+            counts[2 + int(projected)] += 1
         else:
             result = atoms[part]
             counts[int(projected)] += 1
@@ -318,11 +306,11 @@ def suite(lines, atoms, strings, checkout=None):
         if (result[0] != "bad") != want:
             raise AssertionError(("primitive", name, result))
 
-    if len(found) != 44 or counts != [9, 15, 5, 13, 1, 1]:
+    if len(found) != 44 or counts != [9, 15, 5, 14, 1]:
         raise AssertionError((len(found), counts))
 
-    print("JSONTestSuite PASS 44 files, atoms 9+15, strings 5+13,"
-          " 1 deferred pair, 1 BOM object")
+    print("JSONTestSuite PASS 44 files, atoms 9+15, strings 5+14,"
+          " 1 BOM object")
 
 
 def many(n):
@@ -416,13 +404,13 @@ def main():
     strings = read(SOURCE.with_name("string_tests.rt"), "STRING", string_result)
 
     counts = tuple(sum(v[0] == k for v in strings.values())
-                   for k in ("string", "bad", "deferred"))
+                   for k in ("string", "bad"))
 
-    if len(atoms) != 69 or len(strings) != 75 or counts != (25, 46, 4):
+    if len(atoms) != 69 or len(strings) != 100 or counts != (39, 61):
         raise AssertionError((len(atoms), len(strings), counts))
 
     print("JSON atom catalog PASS 69 distinct cases")
-    print("JSON string catalog PASS 75 cases, 25 decoded, 46 rejected, 4 deferred")
+    print("JSON string catalog PASS 100 cases, 39 decoded, 61 rejected")
 
     lines = (HERE / "json_suite.txt").read_text().splitlines()
     lines += (HERE / "json_strings.txt").read_text().splitlines()

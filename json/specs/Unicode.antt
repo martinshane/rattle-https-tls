@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Executable reader. Its input starts just after the first backslash-u.
+
+from Rattle.json.specs use Bytes, same
+from Rattle.core.specs.Text.Char use is_ascii_hexdigit, digit_value
+from Rattle.core.specs.Text.Utf16 use is_high, is_low
+
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, [], cond, drop, leb, length, ltb,
+    take, ℕ, ◌&&◌, ◌||◌, ◌∷◌, ◌+◌, ◌-◌, ◌*◌
+
+abbrev pub Piece : Type 0
+Piece = ℕ × Bytes
+
+-- ---- Hexadecimal digits
+
+abbrev pub hex_digits : ℕ → Bytes → Option ℕ
+hex_digits n [] = Some n
+hex_digits n (b ∷ rest) =
+    cond (is_ascii_hexdigit b && leb n 4095)
+      (hex_digits (n * 16 + digit_value b) rest)
+      None
+
+abbrev pub capture : Bytes → Option ℕ → Option Piece
+capture _ None = None
+capture rest (Some n) = Some (n, rest)
+
+abbrev pub quad : Bytes → Option Piece
+quad xs =
+    cond (leb 4 (length xs))
+      (capture (drop 4 xs) (hex_digits 0 (take 4 xs)))
+      None
+
+-- ---- Adjacent surrogate pair
+
+-- The independent grammar compares this calculation with
+-- Rattle.core.specs.Text.Utf16.joined.
+
+abbrev pub combine : ℕ → ℕ → ℕ
+combine high low =
+    65536 + (high - 55296) * 1024 + (low - 56320)
+
+abbrev pub second : ℕ → Option Piece → Option Piece
+second _ None = None
+second high (Some p) =
+    cond (is_low p.0) (Some (combine high p.0, p.1)) None
+
+abbrev pub pair : ℕ → Bytes → Option Piece
+pair high xs =
+    cond (leb 2 (length xs) && same (take 2 xs) [ 92, 117 ])
+      (second high (quad (drop 2 xs)))
+      None
+
+-- ---- Complete scalar escape
+
+abbrev pub bmp : ℕ → Bool
+bmp n = ltb n 55296 || (leb 57344 n && leb n 65535)
+
+abbrev pub choose : Option Piece → Option Piece
+choose None = None
+choose (Some p) =
+    cond (is_high p.0)
+      (pair p.0 p.1)
+      (cond (bmp p.0) (Some p) None)
+
+abbrev pub read : Bytes → Option Piece
+read xs = choose (quad xs)

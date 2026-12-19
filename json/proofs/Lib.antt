@@ -19,6 +19,8 @@ from Rattle.core.specs.Text.Utf8 use IsUtf8
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 
 from Rattle.json.crate.needs use
+    unicode-scalar-unwrap-allowed-goal,
+    unicode-scalar-returns-goal,
     scan-same-returns-goal,
     strings-utf8-returns-goal,
     strings-checked-returns-goal
@@ -52,6 +54,19 @@ scan-same-returns it =
     ∙ ap (λ (f : ℕ → ℕ → Bool).
         list_eq f it.args.left.now it.args.right.now)
         nat_eq_is_eqb
+
+-- Adapted from upstream std/tests/porting/cited, greek_letter.
+pub unicode-scalar-unwrap-allowed {𝓁} :
+    unicode-scalar-unwrap-allowed-goal {𝓁}
+unicode-scalar-unwrap-allowed it missing =
+    let found = (it.from_u32.ensures.value it.args.code).1
+          (refl, it.requires) in
+    absurd (grind only (found, missing))
+
+pub unicode-scalar-returns {𝓁} :
+    unicode-scalar-returns-goal {𝓁}
+unicode-scalar-returns it =
+    ((it.from_u32.ensures.value _).0 it.unwrap.ensures.value).0
 
 -- ---- UTF-8 decision
 

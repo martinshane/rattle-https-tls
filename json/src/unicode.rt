@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The caller consumed the opening reverse solidus and lowercase u.
+//! Return exactly one scalar and the first unconsumed suffix.
+
+use crate::scan;
+
+ghost { use Rattle.json.specs.Unicode as model };
+ghost { from Rattle.core.specs.Text.Char use is_ascii_hexdigit, digit_value };
+ghost { from Rattle.core.specs.Text.Utf8 use IsScalar, encode };
+
+// Adapted from response/src/chunks.rt.
+#[total]
+fn nibble(b: u8) -> u32
+    requires { is_ascii_hexdigit b ≡ true }
+    ensures { result ≡ digit_value b }
+    ensures small { result ≤ 15 }
+{
+    if b.is_ascii_digit() {
+        (b - b'0') as u32
+    } else if b.is_ascii_lowercase() {
+        (b - b'a') as u32 + 10
+    } else {
+        (b - b'A') as u32 + 10
+    }
+}
+
+#[total]
+fn digits(input: &[u8]) -> Option<u32>
+    ensures { result ≡ model.hex_digits 0 input.now }
+{
+    let mut n = 0u32;
+
+    for &b in input {
+        if !b.is_ascii_hexdigit() || n > 4095 {
+            return None;
+        }
+
+        n = n * 16 + nibble(b);
+    }
+
+    Some(n)
+}
+
+#[total]
+fn quad(input: &[u8]) -> Option<(u32, &[u8])>
+    ensures {
+        elim result [
+          | Some p ↦ model.quad input.now ≡ Some (p.0, p.1.now)
+          | None ↦ model.quad input.now ≡ None
+        ]
+    }
+{
+    if input.len() < 4 {
+        return None;
+    }
+
+    let (ds, rest) = input.split_at(4);
+    let n = digits(ds)?;
+
+    Some((n, rest))
+}
+
+#[total]
+fn scalar(code: u32) -> char
+    requires { IsScalar code }
+    ensures { result ≡ code }
+{
+    char::from_u32(code).unwrap()
+}
+
+#[total]
+fn combine(high: u32, low: u32) -> u32
+    requires {
+        (55296 ≤ high) × (high ≤ 56319)
+        × (56320 ≤ low) × (low ≤ 57343)
+    }
+    ensures { result ≡ model.combine high low }
+    ensures valid { IsScalar result }
+{
+    65536 + (high - 55296) * 1024 + (low - 56320)
+}
+
+#[total]
+fn pair(high: u32, input: &[u8]) -> Option<(char, &[u8])>
+    requires { (55296 ≤ high) × (high ≤ 56319) }
+    ensures {
+        elim result [
+          | Some p ↦ model.pair high input.now ≡ Some (p.0, p.1.now)
+          | None ↦ model.pair high input.now ≡ None
+        ]
+    }
+{
+    if input.len() < 2 {
+        return None;
+    }
+
+    let (marker, tail) = input.split_at(2);
+
+    if !scan::same(marker, b"\\u") {
+        return None;
+    }
+
+    let (low, rest) = quad(tail)?;
+
+    if low < 56320 || low > 57343 {
+        return None;
+    }
+
+    let code = combine(high, low);
+
+    Some((scalar(code), rest))
+}
+
+#[total]
+pub fn read(input: &[u8]) -> Option<(char, &[u8])>
+    ensures {
+        elim result [
+          | Some p ↦ model.read input.now ≡ Some (p.0, p.1.now)
+          | None ↦ model.read input.now ≡ None
+        ]
+    }
+{
+    let (n, rest) = quad(input)?;
+
+    if n >= 55296 && n <= 56319 {
+        return pair(n, rest);
+    }
+
+    if n < 55296 || (n >= 57344 && n <= 65535) {
+        return Some((scalar(n), rest));
+    }
+
+    None
+}
+
+#[total]
+pub fn emit(out: &mut Vec<u8>, c: char)
+    ensures { out.new ≡ out.old ++ encode c }
+{
+    let mut buffer = [0; 4];
+    let text = c.encode_utf8(&mut buffer);
+
+    out.extend_from_bytes(text.as_bytes());
+}

@@ -1,0 +1,255 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A unit spells exactly four hexadecimal digits. A supplementary
+-- scalar requires two such units separated by exactly backslash-u.
+-- The grammar uses upstream's UTF-16 arithmetic independently.
+--
+-- The hexadecimal fold and decomposition proof follow
+-- response/specs/ChunkGrammar.antt.
+
+from Rattle.json.specs use Bytes, same
+from Rattle.json.specs.AtomGrammar use All
+from Rattle.json.specs.Unicode use
+    Piece, hex_digits, capture, quad, combine, second, pair,
+    bmp, choose, read
+
+from Rattle.core.specs.Text.Char use is_ascii_hexdigit, digit_value
+from Rattle.core.specs.Text.Utf16 use is_high, is_low, joined
+from Rattle.core.specs.Text.Utf8 use IsScalar, encode
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_length
+from Rattle.core.specs.Lemmas.Traits.CmpLists use same_if_list_eq
+
+from RattleGenerated.Prelude use
+    Bool, Option, None, Some, [], cond, drop, eqb, false, leb,
+    length, refl, take, true, ℕ,
+    ◌&&◌, ◌++◌, ◌∷◌, ◌+◌, ◌*◌, ◌≡◌, ◌≤◌
+
+from native.Bool use eqb-eq-true_iff, leb-eq-true_iff
+from native.List use length-append, length-take_of_le, take-append-drop
+
+from std.Bool use and-eq-true_iff
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none-ne-some, some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Productions after the initial backslash-u
+
+abbrev pub Hex : ℕ → Type 0
+Hex b = is_ascii_hexdigit b ≡ true
+
+-- Mathematical evaluation of the complete numeral, without
+-- the implementation's running accumulator guard.
+
+abbrev pub base16 : ℕ → Bytes → ℕ
+base16 n [] = n
+base16 n (b ∷ rest) =
+    base16 (n * 16 + digit_value b) rest
+
+abbrev pub Quad : Bytes → ℕ → Bytes → Type 0
+Quad xs n rest =
+    (ds : Bytes)
+    × (length ds ≡ 4)
+    × All Hex ds
+    × (base16 0 ds ≡ n)
+    × (xs ≡ ds ++ rest)
+
+abbrev pub Single : Bytes → ℕ → Bytes → Type 0
+Single xs c rest =
+    Quad xs c rest × IsScalar c × (c ≤ 65535)
+
+abbrev pub Paired : Bytes → ℕ → Bytes → Type 0
+Paired xs c rest =
+    (high : ℕ) × (low : ℕ) × (ys : Bytes)
+    × Quad xs high (92 ∷ 117 ∷ ys)
+    × Quad ys low rest
+    × (is_high high ≡ true)
+    × (is_low low ≡ true)
+    × (c ≡ joined high low)
+
+abbrev pub Spelling : Bytes → ℕ → Bytes → Type 0
+Spelling xs c rest =
+    Single xs c rest ⊎ Paired xs c rest
+
+-- ---- Successful guards
+
+gate :
+    {A : Type 0}
+    → (test : Bool) (candidate : Option A) (answer : A)
+    → cond test candidate None ≡ Some answer
+    → (test ≡ true) × (candidate ≡ Some answer)
+gate true _ _ e = (refl, e)
+gate false _ answer e =
+    absurd (none-ne-some answer e)
+
+-- ---- One unit
+
+digits_sound :
+    (n : ℕ) (ds : Bytes) (answer : ℕ)
+    → hex_digits n ds ≡ Some answer
+    → All Hex ds × (base16 n ds ≡ answer)
+digits_sound n [] answer e =
+    (tt, some-injective n answer e)
+digits_sound n (b ∷ ds) answer e =
+    let next = n * 16 + digit_value b in
+    let hit =
+        gate (is_ascii_hexdigit b && leb n 4095)
+          (hex_digits next ds) answer e in
+    let tests =
+        (and-eq-true_iff (is_ascii_hexdigit b) (leb n 4095)).0 hit.0 in
+    let tail = digits_sound next ds answer hit.1 in
+    ((tests.0, tail.0), tail.1)
+
+capture_sound :
+    (xs : Bytes) (value : Option ℕ) (p : Piece)
+    → 4 ≤ length xs
+    → hex_digits 0 (take 4 xs) ≡ value
+    → capture (drop 4 xs) value ≡ Some p
+    → Quad xs p.0 p.1
+capture_sound _ None p _ _ e =
+    absurd (none-ne-some p e)
+capture_sound xs (Some n) p fits parsed e =
+    let candidate : Piece = (n, drop 4 xs) in
+    let digits = digits_sound 0 (take 4 xs) n parsed in
+    let exact : Quad xs n (drop 4 xs) =
+        (take 4 xs,
+         length-take_of_le 4 xs fits,
+         digits.0,
+         digits.1,
+         sym (take-append-drop 4 xs)) in
+    subst (λ (q : Piece). Quad xs q.0 q.1)
+      (some-injective candidate p e)
+      exact
+
+quad_sound :
+    (xs : Bytes) (p : Piece)
+    → quad xs ≡ Some p
+    → Quad xs p.0 p.1
+quad_sound xs p e =
+    let value = hex_digits 0 (take 4 xs) in
+    let hit =
+        gate (leb 4 (length xs))
+          (capture (drop 4 xs) value) p e in
+    capture_sound xs value p
+      ((leb-eq-true_iff 4 (length xs)).0 hit.0)
+      refl hit.1
+
+-- ---- The second unit must start immediately.
+
+-- The implementation and executable specification use their own
+-- arithmetic. The relation uses upstream's UTF-16 calculation.
+-- E14 exercises this equality.
+
+pub combine_exact :
+    (high low : ℕ)
+    → combine high low ≡ joined high low
+combine_exact high low = refl
+
+second_sound :
+    (xs ys : Bytes) (high : ℕ) (candidate : Option Piece) (p : Piece)
+    → Quad xs high (92 ∷ 117 ∷ ys)
+    → is_high high ≡ true
+    → quad ys ≡ candidate
+    → second high candidate ≡ Some p
+    → Paired xs p.0 p.1
+second_sound _ _ _ None p _ _ _ e =
+    absurd (none-ne-some p e)
+second_sound xs ys high (Some q) p first high_ok parsed e =
+    let result : Piece = (combine high q.0, q.1) in
+    let hit = gate (is_low q.0) (Some result) p e in
+    let exact : Paired xs result.0 result.1 =
+        (high,
+         q.0,
+         ys,
+         first,
+         quad_sound ys q parsed,
+         high_ok,
+         hit.0,
+         combine_exact high q.0) in
+    subst (λ (r : Piece). Paired xs r.0 r.1)
+      (some-injective result p hit.1)
+      exact
+
+pair_sound :
+    (xs : Bytes) (q p : Piece)
+    → Quad xs q.0 q.1
+    → is_high q.0 ≡ true
+    → pair q.0 q.1 ≡ Some p
+    → Paired xs p.0 p.1
+pair_sound xs q p first high_ok e =
+    let marker : Bytes = [ 92, 117 ] in
+    let fits = leb 2 (length q.1) in
+    let matches = same (take 2 q.1) marker in
+    let ys = drop 2 q.1 in
+    let hit =
+        gate (fits && matches)
+          (second q.0 (quad ys)) p e in
+    let checks = (and-eq-true_iff fits matches).0 hit.0 in
+    let prefix =
+        same_if_list_eq eqb (take 2 q.1) marker checks.1
+          (λ a b. (eqb-eq-true_iff a b).0) in
+    let suffix : q.1 ≡ 92 ∷ 117 ∷ ys =
+        sym (take-append-drop 2 q.1)
+          ∙ ap (λ ds. ds ++ ys) prefix in
+    second_sound xs ys q.0 (quad ys) p
+      (subst (Quad xs q.0) suffix first)
+      high_ok refl hit.1
+
+-- ---- Dispatch by the first unit
+
+choose_case :
+    (xs : Bytes) (q p : Piece)
+    → Quad xs q.0 q.1
+    → (high : Bool)
+    → is_high q.0 ≡ high
+    → cond high (pair q.0 q.1)
+        (cond (bmp q.0) (Some q) None) ≡ Some p
+    → Spelling xs p.0 p.1
+choose_case xs q p first true high_ok e =
+    inr (pair_sound xs q p first high_ok e)
+choose_case xs q p first false _ e =
+    let hit = gate (bmp q.0) (Some q) p e in
+    let exact : Single xs q.0 q.1 =
+        (first, grind only hit.0, grind only hit.0) in
+    inl (subst (λ (r : Piece). Single xs r.0 r.1)
+      (some-injective q p hit.1) exact)
+
+choose_sound :
+    (xs : Bytes) (candidate : Option Piece) (p : Piece)
+    → quad xs ≡ candidate
+    → choose candidate ≡ Some p
+    → Spelling xs p.0 p.1
+choose_sound _ None p _ e =
+    absurd (none-ne-some p e)
+choose_sound xs (Some q) p parsed e =
+    choose_case xs q p
+      (quad_sound xs q parsed)
+      (is_high q.0) refl e
+
+pub read_sound :
+    (xs : Bytes) (p : Piece)
+    → read xs ≡ Some p
+    → Spelling xs p.0 p.1
+read_sound xs p e =
+    choose_sound xs (quad xs) p refl e
+
+-- ---- At most four bytes are emitted.
+
+quad_length :
+    (xs : Bytes) (n : ℕ) (rest : Bytes)
+    → Quad xs n rest
+    → length xs ≡ 4 + length rest
+quad_length xs n rest form =
+    ap length form.4
+      ∙ length-append form.0 rest
+      ∙ ap (λ k. k + length rest) form.1
+
+pub room :
+    (xs : Bytes) (c : ℕ) (rest : Bytes)
+    → Spelling xs c rest
+    → length (encode c) + length rest ≤ length xs
+room xs c rest (inl one) =
+    omega only (quad_length xs c rest one.0, (encode_length c).1)
+room xs c rest (inr two) =
+    let a = quad_length xs two.0 (92 ∷ 117 ∷ two.2) two.3 in
+    let b = quad_length two.2 two.1 rest two.4 in
+    omega only (a, b, (encode_length c).1)

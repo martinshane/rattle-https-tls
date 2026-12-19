@@ -2,8 +2,12 @@
 
 -- Executable specification of bounded JSON strings.
 --
--- This stage implements raw UTF-8 and the eight short escapes.
--- A Unicode escape has no successful branch in short.
+-- Each iteration consumes at least one spelling byte.
+-- A Unicode step can additionally consume four or ten bytes.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Utf8 use encode
+from Rattle.json.specs.Unicode use Piece, read
 
 from Rattle.json.specs use
     Bytes, max_input, empty, left
@@ -92,14 +96,38 @@ step later b pending out =
           (later false (out ++ [ b ]))
           None))
 
-abbrev pub run :
-    Bytes → Bool → Bytes → Option Bytes
-run [] pending out =
+abbrev pub Next : Type 0
+Next = Bytes → Continue
+
+abbrev pub resume : Next → Bytes → Option Piece → Option Bytes
+resume _ _ None = None
+resume next out (Some p) =
+    next p.1 false (out ++ encode p.0)
+
+abbrev pub dispatch :
+    Next → Bytes → ℕ → Bool → Bytes → Option Bytes
+dispatch next rest b pending out =
+    cond (pending && eqb b 117)
+      (resume next out (read rest))
+      (step (next rest) b pending out)
+
+abbrev pub tick : ℕ → Next → Bytes → Bool → Bytes → Option Bytes
+tick _ _ [] pending out =
     cond pending None (Some out)
-run (b ∷ rest) pending out =
-    step
-      (λ next acc. run rest next acc)
-      b pending out
+tick fuel next (b ∷ rest) pending out =
+    cond (leb 1 fuel)
+      (dispatch next rest b pending out)
+      None
+
+abbrev pub pump : ℕ → Bytes → Bool → Bytes → Option Bytes
+pump zero _ _ _ = None
+pump (suc fuel) xs pending out =
+    tick fuel (λ rest flag acc. pump fuel rest flag acc)
+      xs pending out
+
+abbrev pub run : Bytes → Bool → Bytes → Option Bytes
+run xs pending out =
+    pump (suc (length xs)) xs pending out
 
 -- ---- Checked string conversion
 

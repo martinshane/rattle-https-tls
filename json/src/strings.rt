@@ -8,10 +8,10 @@
 //! The closing-quote scan and the decoder use separate state.
 //! A candidate boundary alone does not establish valid content.
 //!
-//! Session 2 deliberately rejects Unicode escapes. Session 3
-//! will add four-hex-digit escapes and UTF-16 surrogate pairs.
+//! The pending flag still represents exactly one reverse solidus.
+//! A Unicode escape consumes its remaining spelling in one step.
 
-use crate::scan;
+use crate::{scan, unicode};
 
 ghost { use Rattle.json.specs.Strings as model };
 ghost { from Rattle.core.specs.Text.Str use is_utf8 };
@@ -100,9 +100,7 @@ fn control(b: u8) -> Option<u8>
     None
 }
 
-/// The complete session-2 escape table.
-///
-/// In particular, an escaped 'u' currently fails.
+/// The eight short escapes.
 #[total]
 fn short(b: u8) -> Option<u8>
     ensures { result ≡ model.short b }
@@ -133,7 +131,30 @@ fn unescape(raw: &[u8]) -> Option<Vec<u8>>
     let mut out = Vec::with_capacity(raw.len());
     let mut pending = false;
 
-    for &b in raw {
+    let mut rest = raw;
+    let mut left = raw.len();
+
+    'walk: loop {
+        let Some((first, tail)) = rest.split_first() else {
+            break;
+        };
+
+        if left == 0 {
+            return None;
+        }
+        left -= 1;
+
+        let b = *first;
+
+        if pending && b == b'u' {
+            let (c, after) = unicode::read(tail)?;
+            unicode::emit(&mut out, c);
+            pending = false;
+            rest = after;
+            continue;
+        }
+
+        rest = tail;
         if pending {
             let decoded = short(b)?;
             out.push(decoded);
@@ -213,9 +234,8 @@ fn quoted(text: &[u8]) -> Option<String>
 
 /// Parse exactly one JSON string, with optional surrounding whitespace.
 ///
-/// Session 2 accepts raw UTF-8 and the eight short escapes.
-/// Unicode escapes, including valid surrogate pairs, are temporarily
-/// unsupported and return None.
+/// A high surrogate requires an immediate low surrogate escape.
+/// An isolated low surrogate is invalid. Decoded bytes are never rescanned.
 #[total]
 pub fn parse_string(input: &[u8]) -> Option<String>
     ensures { result ≡ model.parse_string input.now }

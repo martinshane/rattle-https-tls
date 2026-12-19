@@ -8,14 +8,14 @@
 //! Number spellings are borrowed exactly. No numeric conversion
 //! or normalization takes place.
 //!
-//! Session 2 adds parse_string and its independent test module.
-//! Strings currently support raw UTF-8 and the eight short escapes.
-//! Unicode escapes belong to session 3.
+//! Strings support raw UTF-8, short escapes, escaped BMP scalars
+//! and adjacent UTF-16 surrogate pairs.
 
 #![targets("x86_64-linux")]
 
 mod scan;
 mod number;
+mod unicode;
 mod strings;
 
 #[cfg(test)]

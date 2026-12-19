@@ -11,6 +11,11 @@
 -- The source spelling and decoded output independently satisfy
 -- the upstream Unicode scalar encoding relation.
 
+from Prim.Native.Nat use suc, zero
+from Rattle.json.specs.Unicode use Piece, read
+from Rattle.json.specs.UnicodeGrammar use
+    Single, Paired, Spelling, read_sound, room
+
 from Rattle.json.specs use
     Bytes, white, left, empty
 
@@ -20,11 +25,12 @@ from Rattle.json.specs.AtomGrammar use
 from Rattle.json.specs.Strings use
     width, plain, mapping, control, short,
     Continue, escaped, step, run,
+    Next, resume, dispatch, tick, pump,
     checked, converted, content,
     finish, quoted, parse_string
 
 from Rattle.core.specs.Text.Str use is_utf8
-from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.core.specs.Text.Utf8 use IsUtf8, encode
 from Rattle.core.specs.Lemmas.Text.Str use test_out
 
 from RattleGenerated.Prelude use
@@ -37,7 +43,7 @@ from RattleGenerated.Prelude use
 from native.Bool use
     eqb-eq-true_iff, leb-eq-true_iff
 
-from native.List use take-append-drop
+from native.List use take-append-drop, length-append
 
 from std.Bool use and-eq-true_iff, true≢false
 from std.List use append-nil, append_assoc
@@ -83,6 +89,18 @@ pub data Decodes : Bytes → Bytes → Type 0 where
       → Escape code value
       → Decodes raw decoded
       → Decodes (92 ∷ code ∷ raw) (value ∷ decoded)
+
+  unicode_scalar :
+      (xs : Bytes) (c : ℕ) (rest decoded : Bytes)
+      → Single xs c rest
+      → Decodes rest decoded
+      → Decodes (92 ∷ 117 ∷ xs) (encode c ++ decoded)
+
+  surrogate_pair :
+      (xs : Bytes) (c : ℕ) (rest decoded : Bytes)
+      → Paired xs c rest
+      → Decodes rest decoded
+      → Decodes (92 ∷ 117 ∷ xs) (encode c ++ decoded)
 
 abbrev pub Content :
     Bytes → Bytes → Type 0
@@ -381,28 +399,100 @@ step_sound rest later ih b false out answer e =
     ordinary_step rest later ih b out answer
       (eqb b 92) refl e
 
-run_sound :
-    (rest : Bytes)
-    (pending : Bool)
-    (out answer : Bytes)
-    → run rest pending out ≡ Some answer
-    → Collected rest pending out answer
-run_sound [] true _ answer e =
+-- The saved reverse solidus and the current 'u' are both accounted
+-- for here. The reader's input begins at the first hexadecimal digit.
+
+unicode_step :
+    (xs : Bytes) (c : ℕ) (rest decoded : Bytes)
+    → Spelling xs c rest
+    → Decodes rest decoded
+    → Decodes (92 ∷ 117 ∷ xs) (encode c ++ decoded)
+unicode_step xs c rest decoded (inl one) tail =
+    unicode_scalar xs c rest decoded one tail
+unicode_step xs c rest decoded (inr two) tail =
+    surrogate_pair xs c rest decoded two tail
+
+abbrev NextSound : Next → Type 0
+NextSound next = (xs : Bytes) → Sound xs (next xs)
+
+resume_sound :
+    (next : Next) → NextSound next
+    → (xs out answer : Bytes) (candidate : Option Piece)
+    → read xs ≡ candidate
+    → resume next out candidate ≡ Some answer
+    → Collected (117 ∷ xs) true out answer
+resume_sound _ _ _ _ answer None _ e =
     absurd (none-ne-some answer e)
-run_sound [] false out answer e =
+resume_sound next ih xs out answer (Some p) parsed e =
+    let form = read_sound xs p parsed in
+    let emitted = encode p.0 in
+    let tail = ih p.1 false (out ++ emitted) answer e in
+    let bound :
+          length (emitted ++ tail.0) ≤ length (92 ∷ 117 ∷ xs) =
+        omega only (length-append emitted tail.0,
+                    room xs p.0 p.1 form, tail.3) in
+    (emitted ++ tail.0,
+     unicode_step xs p.0 p.1 tail.0 form tail.1,
+     tail.2 ∙ append_assoc out emitted tail.0,
+     bound)
+
+dispatch_case :
+    (next : Next) → NextSound next
+    → (rest : Bytes) (b : ℕ) (pending : Bool)
+    → (out answer : Bytes) (hit : Bool)
+    → (pending && eqb b 117) ≡ hit
+    → cond hit
+        (resume next out (read rest))
+        (step (next rest) b pending out) ≡ Some answer
+    → Collected (b ∷ rest) pending out answer
+dispatch_case next ih rest b pending out answer false _ e =
+    step_sound rest (next rest) (ih rest) b pending out answer e
+dispatch_case next ih rest b pending out answer true test e =
+    let guards = (and-eq-true_iff pending (eqb b 117)).0 test in
+    let code = (eqb-eq-true_iff b 117).0 guards.1 in
+    let got = resume_sound next ih rest out answer (read rest) refl e in
+    subst (λ flag. Collected (b ∷ rest) flag out answer)
+      (sym guards.0)
+      (subst (λ x. Collected (x ∷ rest) true out answer)
+        (sym code) got)
+
+tick_sound :
+    (fuel : ℕ) (next : Next) → NextSound next
+    → (xs : Bytes) (pending : Bool) (out answer : Bytes)
+    → tick fuel next xs pending out ≡ Some answer
+    → Collected xs pending out answer
+tick_sound _ _ _ [] true _ answer e =
+    absurd (none-ne-some answer e)
+tick_sound _ _ _ [] false out answer e =
     let same = some-injective out answer e in
     let nil : Bytes = [] in
     let bound : length nil ≤ length nil = omega in
-    ([],
-     done,
-     sym same ∙ sym (append-nil out),
-     bound)
-run_sound (b ∷ rest) pending out answer e =
-    step_sound rest
-      (λ next acc. run rest next acc)
-      (λ next acc value ok.
-          run_sound rest next acc value ok)
-      b pending out answer e
+    ([], done, sym same ∙ sym (append-nil out), bound)
+tick_sound fuel next ih (b ∷ rest) pending out answer e =
+    let hit =
+        gate (leb 1 fuel)
+          (dispatch next rest b pending out) answer e in
+    dispatch_case next ih rest b pending out answer
+      (pending && eqb b 117) refl hit.1
+
+pump_sound :
+    (fuel : ℕ) (xs : Bytes) (pending : Bool) (out answer : Bytes)
+    → pump fuel xs pending out ≡ Some answer
+    → Collected xs pending out answer
+pump_sound zero _ _ _ answer e =
+    absurd (none-ne-some answer e)
+pump_sound (suc fuel) xs pending out answer e =
+    tick_sound fuel
+      (λ rest flag acc. pump fuel rest flag acc)
+      (λ rest flag acc value ok. pump_sound fuel rest flag acc value ok)
+      xs pending out answer e
+
+run_sound :
+    (rest : Bytes) (pending : Bool) (out answer : Bytes)
+    → run rest pending out ≡ Some answer
+    → Collected rest pending out answer
+run_sound rest pending out answer e =
+    pump_sound (suc (length rest)) rest pending out answer e
 
 -- Exact decoded correspondence and the non-expansion bound.
 

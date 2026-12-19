@@ -1,0 +1,45 @@
+[
+  ["E01", [
+    ["json/src/unicode.rt", "(b - b'a') as u32 + 10", "(b - b'a') as u32 + 9"]
+  ]],
+  ["E02", [
+    ["json/src/unicode.rt", "n > 4095", "n > 4094"]
+  ]],
+  ["E03", [
+    ["json/src/unicode.rt", "n * 16 + nibble(b)", "n * 15 + nibble(b)"]
+  ]],
+  ["E04", [
+    ["json/src/unicode.rt", "input.len() < 4", "input.len() <= 4"]
+  ]],
+  ["E05", [
+    ["json/src/unicode.rt", "input.split_at(4)", "input.split_at(3)"]
+  ]],
+  ["E06", [
+    ["json/src/unicode.rt", "n <= 56319", "n <= 56318"]
+  ]],
+  ["E07", [
+    ["json/src/unicode.rt", "n >= 57344", "n >= 57345"]
+  ]],
+  ["E08", [
+    ["json/src/unicode.rt", "b\"\\\\u\"", "b\"\\\\U\""]
+  ]],
+  ["E09", [
+    ["json/src/unicode.rt", "low < 56320", "low <= 56320"]
+  ]],
+  ["E10", [
+    ["json/src/unicode.rt", "low > 57343", "low >= 57343"]
+  ]],
+  ["E11", [
+    ["json/src/strings.rt", "pending && b == b'u'", "pending && b == b'U'"]
+  ]],
+  ["E12", [
+    ["json/src/strings.rt", "rest = after;", "rest = tail;"]
+  ]],
+  ["E13", [
+    ["json/src/unicode.rt", "out.extend_from_bytes(text.as_bytes());", "out.extend_from_bytes(text.as_bytes());\n    out.push(0);"]
+  ]],
+  ["E14", [
+    ["json/src/unicode.rt", "65536 + (high - 55296)", "65535 + (high - 55296)"],
+    ["json/specs/Unicode.antt", "65536 + (high - 55296)", "65535 + (high - 55296)"]
+  ]]
+]

@@ -10,6 +10,8 @@
 -- unchanged.
 
 pub mod AtomGrammar
+pub mod Unicode
+pub mod UnicodeGrammar
 pub mod Strings
 pub mod StringGrammar
 
