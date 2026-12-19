@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Allocation-free measurement of the exact serialized head.
+//!
+//! Intermediate additions use u128. A checked running total and two
+//! arbitrary x86-64 slice lengths fit without overflow.
+//!
+//! Decimal width follows the recurrence used by the standard library's
+//! decimal specification.
+
+use crate::Header;
+use url::Url;
+
+ghost {
+    from Rattle.core.specs.Numbers.Decimal use of_natural
+};
+
+#[total]
+fn width(n: usize) -> usize
+    requires { n ≤ 1048576 }
+    ensures {
+        (result ≡ length (of_natural n))
+        × (result ≤ n + 1)
+    }
+{
+    let earlier = if n >= 10 {
+        width(n / 10)
+    } else {
+        0
+    };
+
+    earlier + 1
+}
+
+/// Count the generated lines, excluding the final blank line.
+///
+/// GET contributes 69 constant bytes in addition to authority and target.
+/// POST contributes 88 constant bytes plus the decimal body length.
+#[total]
+pub fn fixed(post: bool, u: &Url<'_>, n: usize) -> u128
+    requires { n ≤ 1048576 }
+    ensures {
+        result ≡ length (specs.fixed post u.now n)
+    }
+{
+    let query = match u.query() {
+        None => 0u128,
+        Some(q) => 1u128 + q.len() as u128,
+    };
+
+    let varying =
+        u.path().len() as u128
+        + query
+        + u.authority().len() as u128;
+
+    if post {
+        varying + 88 + width(n) as u128
+    } else {
+        varying + 69
+    }
+}
+
+/// Count all caller fields and the terminating CRLF.
+///
+/// Every accepted field contributes name length, two separator bytes,
+/// value length and two line-ending bytes.
+#[total]
+pub fn measure(
+    used: u128,
+    headers: &[Header<'_>],
+) -> Option<usize>
+    ensures exact {
+        result ≡ specs.measured used headers.now
+    }
+    ensures small {
+        elim result [
+          None ↦ ⊤
+        | Some n ↦ n ≤ 8192
+        ]
+    }
+{
+    if used > 8192 {
+        return None;
+    }
+
+    let mut total = used;
+
+    for h in headers {
+        total = total + h.0.len() as u128 + h.1.len() as u128 + 4;
+
+        if total > 8192 {
+            return None;
+        }
+    }
+
+    if total > 8190 {
+        return None;
+    }
+
+    Some((total + 2) as usize)
+}

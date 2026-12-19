@@ -1,0 +1,320 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Independent structural theorem for emitted HTTP request heads.
+--
+-- The body is an unrestricted byte list and is outside the head.
+-- The framing function below supplies its own CR and LF literals.
+
+from Rattle.request.specs use
+    Header, token, value_byte, forbidden, valid,
+    field, rows, request_line, host_line,
+    close_line, identity_line, length_line,
+    common, initial, emit, fixed, extras,
+    head, limits, accepts, build
+
+from Rattle.url.specs use
+    Bytes, Parts, target, ValidParts, every
+
+from Rattle.url.specs.Safety use
+    Safe, valid_safe, different, both
+
+from Rattle.std.specs.System.Path.Parts use Lacks
+
+from Rattle.core.specs.Numbers.Decimal use
+    AreDigits, of_natural
+
+from Rattle.core.specs.Lemmas.Numbers.Decimal use is_numeral
+
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [],
+    cond, eqb, false, leb, length, ltb, not, true, ℕ,
+    refl, ◌&&◌, ◌||◌, ◌++◌, ◌∷◌,
+    ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌
+
+from native.Bool use leb-eq-true_iff
+from native.List use lengths
+from std.Bool use and-eq-true_iff
+from std.List use append-nil, append_assoc
+from std.Option use none-ne-some, some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+from text.TextBytes use bytes
+
+-- ---- Independent framing predicate
+
+abbrev pub Flat : Bytes → Type 0
+Flat xs = Lacks 13 xs × Lacks 10 xs
+
+abbrev pub Line : Bytes → Type 0
+Line xs = (0 < length xs) × Flat xs
+
+abbrev pub Good : List Bytes → Type 0
+Good [] = Unit {0}
+Good (x ∷ xs) = Line x × Good xs
+
+-- Each nonempty line receives CRLF and the head ends with one
+-- additional CRLF. This definition does not call emit or head.
+
+abbrev pub framed : List Bytes → Bytes
+framed [] = [ 13, 10 ]
+framed (x ∷ xs) = (x ++ [ 13, 10 ]) ++ framed xs
+
+abbrev pub Framed :
+    List Bytes → Bytes → Bytes → Type 0
+Framed lines body wire =
+    Good lines
+    × (length (framed lines) ≤ 8192)
+    × (wire ≡ framed lines ++ body)
+
+-- ---- Byte exclusion
+
+flat_append :
+    (xs ys : Bytes)
+    → Flat xs
+    → Flat ys
+    → Flat (xs ++ ys)
+flat_append xs ys left right =
+    (both 13 xs ys left.0 right.0,
+     both 10 xs ys left.1 right.1)
+
+checked_clear :
+    (f : ℕ → Bool) (k : ℕ) (xs : Bytes)
+    → f k ≡ false
+    → every f xs ≡ true
+    → Lacks k xs
+checked_clear _ _ [] _ _ = tt
+checked_clear f k (x ∷ xs) forbidden_byte ok =
+    let p =
+        (and-eq-true_iff (f x) (every f xs)).0 ok in
+    (different f x k p.0 forbidden_byte,
+     checked_clear f k xs forbidden_byte p.1)
+
+checked_flat :
+    (f : ℕ → Bool) (xs : Bytes)
+    → f 13 ≡ false
+    → f 10 ≡ false
+    → every f xs ≡ true
+    → Flat xs
+checked_flat f xs cr lf ok =
+    (checked_clear f 13 xs cr ok,
+     checked_clear f 10 xs lf ok)
+
+-- This test is deliberately independent of the caller-value grammar.
+
+abbrev literal_byte : ℕ → Bool
+literal_byte b = not (eqb b 13 || eqb b 10)
+
+literal :
+    (xs : Bytes)
+    → every literal_byte xs ≡ true
+    → Flat xs
+literal xs ok =
+    checked_flat literal_byte xs refl refl ok
+
+-- ---- Decimal Content-Length
+
+digits_clear :
+    (k : ℕ) (xs : Bytes)
+    → k < 48
+    → AreDigits xs
+    → Lacks k xs
+digits_clear _ [] _ _ = tt
+digits_clear k (_ ∷ xs) low ok =
+    ((λ e. absurd (omega only (low, ok.0.0, e))),
+     digits_clear k xs low ok.1)
+
+decimal_flat :
+    (n : ℕ) → Flat (of_natural n)
+decimal_flat n =
+    let digits = (is_numeral n).1 in
+    (digits_clear 13 (of_natural n) omega digits,
+     digits_clear 10 (of_natural n) omega digits)
+
+length_good : (n : ℕ) → Line (length_line n)
+length_good n =
+    (grind only lengths,
+     flat_append
+       (bytes "Content-Length: ")
+       (of_natural n)
+       (literal (bytes "Content-Length: ") refl)
+       (decimal_flat n))
+
+-- ---- Caller-supplied field lines
+
+field_good :
+    (h : Header)
+    → valid h ≡ true
+    → Line (field h)
+field_good h ok =
+    let tests =
+        (and-eq-true_iff
+          (ltb 0 (length h.0.now)
+            && not (forbidden h.0.now))
+          (every token h.0.now
+            && every value_byte h.1.now)).0 ok in
+    let chars =
+        (and-eq-true_iff
+          (every token h.0.now)
+          (every value_byte h.1.now)).0 tests.1 in
+    let name =
+        checked_flat token h.0.now refl refl chars.0 in
+    let value =
+        checked_flat value_byte h.1.now refl refl chars.1 in
+    let before =
+        flat_append h.0.now (bytes ": ")
+          name (literal (bytes ": ") refl) in
+    (grind only lengths,
+     flat_append
+       (h.0.now ++ bytes ": ")
+       h.1.now
+       before value)
+
+rows_good :
+    (hs : List Header)
+    → every valid hs ≡ true
+    → Good (rows hs)
+rows_good [] _ = tt
+rows_good (h ∷ hs) ok =
+    let p =
+        (and-eq-true_iff (valid h) (every valid hs)).0 ok in
+    (field_good h p.0, rows_good hs p.1)
+
+-- ---- URL-derived lines
+
+request_good :
+    (method : Bytes) (u : Parts)
+    → Flat method
+    → Safe u
+    → Line (request_line method u)
+request_good method u clean safe =
+    let target_ok : Flat (target u) =
+        (safe.target_clean.2, safe.target_clean.1) in
+    let front =
+        flat_append method (target u) clean target_ok in
+    (grind only lengths,
+     flat_append
+       (method ++ target u)
+       (bytes " HTTP/1.1")
+       front (literal (bytes " HTTP/1.1") refl))
+
+host_good :
+    (u : Parts)
+    → Safe u
+    → Line (host_line u)
+host_good u safe =
+    (grind only lengths,
+     flat_append
+       (bytes "Host: ")
+       u.authority
+       (literal (bytes "Host: ") refl)
+       (safe.authority_clean.2, safe.authority_clean.1))
+
+common_good :
+    (method : Bytes) (u : Parts) (later : List Bytes)
+    → Flat method
+    → Safe u
+    → Good later
+    → Good (common method u later)
+common_good method u later clean safe rest =
+    (request_good method u clean safe,
+     (host_good u safe,
+      ((omega, literal close_line refl),
+       ((omega, literal identity_line refl), rest))))
+
+initial_good :
+    (post : Bool) (u : Parts) (n : ℕ)
+    → Safe u
+    → Good (initial post u n)
+initial_good false u _ safe =
+    common_good (bytes "GET ") u []
+      (literal (bytes "GET ") refl) safe tt
+initial_good true u n safe =
+    common_good (bytes "POST ") u [ length_line n ]
+      (literal (bytes "POST ") refl)
+      safe (length_good n, tt)
+
+-- ---- Combine line lists
+
+good_append :
+    (xs ys : List Bytes)
+    → Good xs
+    → Good ys
+    → Good (xs ++ ys)
+good_append [] _ _ right = right
+good_append (_ ∷ xs) ys left right =
+    (left.0, good_append xs ys left.1 right)
+
+-- ---- Relate the independent framing function to the serializer
+
+prepend :
+    (xs ys : List Bytes)
+    → framed (xs ++ ys) ≡ emit xs ++ framed ys
+prepend [] _ = refl
+prepend (x ∷ xs) ys =
+    ap (λ rest. (x ++ [ 13, 10 ]) ++ rest)
+      (prepend xs ys)
+    ∙ sym (append_assoc
+        (x ++ [ 13, 10 ]) (emit xs) (framed ys))
+
+finish_lines :
+    (xs : List Bytes)
+    → framed xs ≡ emit xs ++ [ 13, 10 ]
+finish_lines xs =
+    sym (ap framed (append-nil xs))
+    ∙ prepend xs []
+
+head_framed :
+    (post : Bool) (u : Parts) (n : ℕ) (hs : List Header)
+    → framed (initial post u n ++ rows hs)
+        ≡ head post u n hs
+head_framed post u n hs =
+    prepend (initial post u n) (rows hs)
+    ∙ ap (λ tail. fixed post u n ++ tail)
+        (finish_lines (rows hs))
+
+-- ---- Extract the successful branch of build
+
+accepted :
+    (allowed : Bool) (xs wire : Bytes)
+    → cond allowed (Some xs) None ≡ Some wire
+    → (allowed ≡ true) × (wire ≡ xs)
+accepted false _ wire e =
+    absurd (none-ne-some wire e)
+accepted true xs wire e =
+    (refl, sym (some-injective xs wire e))
+
+-- ---- Public structural theorem
+
+pub build_safe :
+    (post : Bool) (u : Parts)
+    (hs : List Header) (body wire : Bytes)
+    → ValidParts u
+    → build post u hs body ≡ Some wire
+    → Framed
+        (initial post u (length body) ++ rows hs)
+        body wire
+build_safe post u hs body wire valid_url built =
+    let n = length body in
+    let actual = head post u n hs in
+    let hit =
+        accepted (accepts post u hs body)
+          (actual ++ body) wire built in
+    let tests =
+        (and-eq-true_iff
+          (limits post hs body)
+          (leb (length actual) 8192 && every valid hs)).0
+          hit.0 in
+    let fields =
+        (and-eq-true_iff
+          (leb (length actual) 8192)
+          (every valid hs)).0 tests.1 in
+    let bound =
+        (leb-eq-true_iff (length actual) 8192).0
+          fields.0 in
+    let url_safe = valid_safe u valid_url in
+    let initial_ok = initial_good post u n url_safe in
+    let caller_ok = rows_good hs fields.1 in
+    let exact = head_framed post u n hs in
+    (good_append
+        (initial post u n) (rows hs) initial_ok caller_ok,
+     subst (λ bs. length bs ≤ 8192) (sym exact) bound,
+     hit.1 ∙ ap (λ bs. bs ++ body) (sym exact))

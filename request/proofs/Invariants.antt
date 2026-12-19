@@ -1,0 +1,110 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Borrowed scan invariants adapted from
+-- martinshane/rattle-web http/proofs/Invariants.antt and
+-- martinshane/rattle-https-tls url/proofs/Invariants.antt.
+--
+-- The output accumulator follows anthropics/rattle
+-- rattle/examples/ray_tracer/claim/proofs/Invariants.antt.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.request.crate.given use
+    fields-same_name-given,
+    fields-has-given,
+    fields-name_chars-given,
+    fields-value_chars-given,
+    fields-all-given,
+    size-measure-given,
+    wire-append-given
+
+from Rattle.url.specs use
+    same_name, contains, every
+
+from Rattle.request.specs use
+    token, value_byte, valid, extras
+
+from RattleGenerated.Prelude use
+    length, ℕ,
+    ◌+◌, ◌++◌, ◌≡◌, ◌≤◌
+
+-- ---- ASCII comparison and membership
+
+abbrev pub fields-same_name {𝓁} :
+    fields-same_name-given {𝓁, _}
+fields-same_name = record {
+  compare = λ now.
+      same_name now.args.left.now now.args.right.now
+        ≡ same_name now.a.now now.b.now;
+  compare-measure = λ now. length now.a;
+}
+
+abbrev pub fields-has {𝓁} :
+    fields-has-given {𝓁, _}
+fields-has = record {
+  loop-b = λ now.
+      contains now.args.wanted now.args.input.now
+        ≡ contains now.args.wanted now.b-iterator;
+}
+
+-- ---- Header syntax
+
+abbrev pub fields-name_chars {𝓁} :
+    fields-name_chars-given {𝓁, _}
+fields-name_chars = record {
+  loop-b = λ now.
+      every token now.args.input.now
+        ≡ every token now.b-iterator;
+}
+
+abbrev pub fields-value_chars {𝓁} :
+    fields-value_chars-given {𝓁, _}
+fields-value_chars = record {
+  loop-b = λ now.
+      every value_byte now.args.input.now
+        ≡ every value_byte now.b-iterator;
+}
+
+abbrev pub fields-all {𝓁} :
+    fields-all-given {𝓁, _}
+fields-all = record {
+  loop-h = λ now.
+      every valid now.args.headers.now
+        ≡ every valid now.h-iterator;
+}
+
+-- ---- Decimal conversion
+
+-- Recursive calls consume one decimal digit.
+
+abbrev pub size-width-size : ℕ → ℕ
+size-width-size n = n
+
+-- ---- Allocation-free measurement
+
+-- The running total plus all remaining field bytes is exactly
+-- the mathematical size before the terminating blank line.
+
+abbrev pub size-measure {𝓁} :
+    size-measure-given {𝓁, _}
+size-measure = record {
+  loop-h = λ now.
+      (now.total ≤ 8192)
+      × (now.total + length (extras now.h-iterator)
+          ≡ now.args.used
+            + length (extras now.args.headers.now));
+}
+
+-- ---- Serialization
+
+-- Concatenating the unprocessed fields to the accumulated output
+-- recovers the complete mathematical result.
+
+abbrev pub wire-append {𝓁} :
+    wire-append-given {𝓁, _}
+wire-append = record {
+  loop-h = λ now.
+      now.out ++ extras now.h-iterator
+        ≡ now.args.out ++ extras now.args.headers.now;
+}

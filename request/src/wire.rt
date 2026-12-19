@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Exact serialization after successful preflight.
+//!
+//! The byte writer and decimal conversion are adapted from
+//! martinshane/rattle-web site/src/reply.rt.
+
+use crate::Header;
+use url::Url;
+
+ghost {
+    from Rattle.url.specs use target
+};
+
+ghost {
+    from Rattle.core.specs.Numbers.Decimal use of_natural
+};
+
+#[total]
+fn decimal(n: usize) -> String
+    ensures { result ≡ of_natural n }
+{
+    n.to_string()
+}
+
+#[total]
+fn append_target(out: &mut Vec<u8>, u: &Url<'_>)
+    ensures { out.new ≡ out.old ++ target u.now }
+{
+    out.extend_from_bytes(u.path());
+
+    if let Some(q) = u.query() {
+        out.push(b'?');
+        out.extend_from_bytes(q);
+    }
+}
+
+/// Write all generated lines common to GET and POST.
+/// The method argument includes its trailing space.
+#[total]
+fn common(
+    method: &[u8],
+    u: &Url<'_>,
+    capacity: usize,
+) -> Vec<u8>
+    ensures {
+        result ≡ specs.emit (specs.common method.now u.now [])
+    }
+{
+    let mut out = Vec::with_capacity(capacity);
+
+    out.extend_from_bytes(method);
+    append_target(&mut out, u);
+    out.extend_from_bytes(b" HTTP/1.1\r\n");
+    out.extend_from_bytes(b"Host: ");
+    out.extend_from_bytes(u.authority());
+    out.extend_from_bytes(b"\r\n");
+    out.extend_from_bytes(b"Connection: close\r\n");
+    out.extend_from_bytes(b"Accept-Encoding: identity\r\n");
+
+    out
+}
+
+/// Write the generated lines, including Content-Length for every POST.
+#[total]
+pub fn fixed(
+    post: bool,
+    u: &Url<'_>,
+    n: usize,
+    capacity: usize,
+) -> Vec<u8>
+    ensures {
+        result ≡ specs.fixed post u.now n
+    }
+{
+    if post {
+        let mut out = common(b"POST ", u, capacity);
+        let digits = decimal(n);
+
+        out.extend_from_bytes(b"Content-Length: ");
+        out.extend_from_bytes(digits.as_bytes());
+        out.extend_from_bytes(b"\r\n");
+
+        out
+    } else {
+        common(b"GET ", u, capacity)
+    }
+}
+
+/// Consume the initial vector and append caller fields in order.
+#[total]
+pub fn append(
+    mut out: Vec<u8>,
+    headers: &[Header<'_>],
+) -> Vec<u8>
+    ensures {
+        result ≡ out ++ specs.extras headers.now
+    }
+{
+    for h in headers {
+        out.extend_from_bytes(h.0);
+        out.extend_from_bytes(b": ");
+        out.extend_from_bytes(h.1);
+        out.extend_from_bytes(b"\r\n");
+    }
+
+    out
+}

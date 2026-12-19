@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-name: Check URL proofs
+name: Check URL and request proofs
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Recheck URL proofs and run fixtures and tests
+      - name: Recheck URL and request proofs and run fixtures and tests
         shell: bash
         run: |
           set -euo pipefail
@@ -40,7 +40,7 @@ jobs:
               test "$(bazel --version)" = "bazel 9.3.1"
 
               cp /source/MODULE.bazel* /source/.bazelrc /source/.bazelversion ./
-              cp -R /source/url /source/tests ./
+              cp -R /source/url /source/request /source/tests ./
               mkdir -p scripts
               cp /source/scripts/check.sh scripts/
 

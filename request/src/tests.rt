@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! HTTP request fixtures.
+//!
+//! Catalog organization adapted from
+//! martinshane/rattle-https-tls url/src/tests.rt.
+
+use crate::{Header, get, post};
+use url::parse_bytes;
+
+fn pair<'a>(name: &'a [u8], value: &'a [u8]) -> Header<'a> {
+    (name, value)
+}
+
+fn get_case(input: &[u8], expected: &[u8]) {
+    let u = parse_bytes(input).unwrap();
+    let actual = get(&u, &[]).unwrap();
+
+    assert!(actual.as_slice() == expected);
+}
+
+fn post_case(input: &[u8], body: &[u8], expected: &[u8]) {
+    let u = parse_bytes(input).unwrap();
+    let actual = post(&u, &[], body).unwrap();
+
+    assert!(actual.as_slice() == expected);
+}
+
+fn allow(name: &[u8], value: &[u8]) {
+    let u = parse_bytes(b"https://x").unwrap();
+    let h = pair(name, value);
+
+    assert!(get(&u, &[h]).is_some());
+    assert!(post(&u, &[h], b"x").is_some());
+}
+
+fn deny(name: &[u8], value: &[u8]) {
+    let u = parse_bytes(b"https://x").unwrap();
+    let h = pair(name, value);
+
+    assert!(get(&u, &[h]).is_none());
+    assert!(post(&u, &[h], b"x").is_none());
+}
+
+#[test]
+fn literal_catalog() {
+    // BEGIN REQUEST CATALOG
+    get_case(b"https://x", b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n");
+    get_case(b"HTTPS://ExAmPle.org:443/a%2Fb?x=+&y=%0D", b"GET /a%2Fb?x=+&y=%0D HTTP/1.1\r\nHost: ExAmPle.org:443\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n");
+    get_case(b"https://x?", b"GET /? HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n");
+    get_case(b"https://x?+", b"GET /?+ HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n");
+    post_case(b"https://x", b"", b"POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: 0\r\n\r\n");
+    post_case(b"https://x:8443/p?q", b"a\r\n\r\n\x00\xff", b"POST /p?q HTTP/1.1\r\nHost: x:8443\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: 7\r\n\r\na\r\n\r\n\x00\xff");
+    post_case(b"https://x", b"0123456789", b"POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: 10\r\n\r\n0123456789");
+    allow(b"X", b"");
+    allow(b"x", b" \tfoo\t bar ");
+    allow(b"X-A", b"v: w");
+    allow(b"AZaz09!#$%&'*+-.^_\x60|~", b"!~");
+    allow(b"Host-X", b"x");
+    deny(b"", b"x");
+    deny(b"X:", b"x");
+    deny(b"X Y", b"x");
+    deny(b"X\tY", b"x");
+    deny(b"X\r\nY", b"x");
+    deny(b"\xff", b"x");
+    deny(b"X", b"a\r\nX: y");
+    deny(b"X", b"a\rb");
+    deny(b"X", b"a\nb");
+    deny(b"X", b"a\x00b");
+    deny(b"X", b"\x0b");
+    deny(b"X", b"\x1f");
+    deny(b"X", b"\x7f");
+    deny(b"X", b"\x80");
+    deny(b"hOsT", b"other");
+    deny(b"Content-LENGTH", b"0");
+    deny(b"Transfer-EnCoding", b"chunked");
+    deny(b"coNNection", b"keep-alive");
+    deny(b"EXpEcT", b"100-continue");
+    deny(b"upGRADE", b"websocket");
+    deny(b"Accept-EncoDing", b"gzip");
+    // END REQUEST CATALOG
+}
+
+#[test]
+fn caller_order_and_spelling() {
+    let u = parse_bytes(b"https://x").unwrap();
+
+    let headers = [
+        pair(b"X-A", b"first"),
+        pair(b"x-a", b"second"),
+        pair(b"X-B", b"\tvalue "),
+        pair(b"X-C", b""),
+    ];
+
+    let actual = get(&u, &headers).unwrap();
+
+    let expected: &[u8] =
+        b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAccept-Encoding: identity\r\nX-A: first\r\nx-a: second\r\nX-B: \tvalue \r\nX-C: \r\n\r\n";
+
+    assert!(actual.as_slice() == expected);
+}
+
+#[test]
+fn post_headers_and_binary_body() {
+    let u = parse_bytes(b"https://x:443/json").unwrap();
+
+    let headers = [
+        pair(b"Content-Type", b"application/json"),
+        pair(b"X-Test", b"yes"),
+    ];
+
+    let actual = post(&u, &headers, b"{}\x00\r\n").unwrap();
+
+    let expected: &[u8] =
+        b"POST /json HTTP/1.1\r\nHost: x:443\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: 5\r\nContent-Type: application/json\r\nX-Test: yes\r\n\r\n{}\x00\r\n";
+
+    assert!(actual.as_slice() == expected);
+}
+
+#[test]
+fn invalid_later_field() {
+    let u = parse_bytes(b"https://x").unwrap();
+
+    let headers = [
+        pair(b"X-OK", b"yes"),
+        pair(b"X-Bad", b"a\r\nX: y"),
+    ];
+
+    assert!(get(&u, &headers).is_none());
+    assert!(post(&u, &headers, b"body").is_none());
+}
+
+#[test]
+fn header_count_boundaries() {
+    let u = parse_bytes(b"https://x").unwrap();
+    let h = pair(b"X", b"");
+
+    assert!(get(&u, &[h; 31]).is_some());
+    assert!(get(&u, &[h; 32]).is_some());
+    assert!(get(&u, &[h; 33]).is_none());
+
+    assert!(post(&u, &[h; 31], b"").is_some());
+    assert!(post(&u, &[h; 32], b"").is_some());
+    assert!(post(&u, &[h; 33], b"").is_none());
+}
+
+fn repeated(n: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_with_copies(b'a', n);
+    out
+}
+
+fn get_head_boundary(n: usize, expected: usize) {
+    let u = parse_bytes(b"https://x").unwrap();
+    let value = repeated(n);
+    let h = pair(b"X", value.as_slice());
+    let result = get(&u, &[h]);
+
+    if expected == 0 {
+        assert!(result.is_none());
+    } else {
+        assert!(result.unwrap().len() == expected);
+    }
+}
+
+fn post_head_boundary(n: usize, expected: usize) {
+    let u = parse_bytes(b"https://x").unwrap();
+    let value = repeated(n);
+    let h = pair(b"X", value.as_slice());
+    let result = post(&u, &[h], b"");
+
+    if expected == 0 {
+        assert!(result.is_none());
+    } else {
+        assert!(result.unwrap().len() == expected);
+    }
+}
+
+#[test]
+fn complete_head_boundaries() {
+    // For https://x, GET has 73 bytes without caller fields.
+    // An X field adds 5 bytes plus the value length.
+
+    get_head_boundary(8113, 8191);
+    get_head_boundary(8114, 8192);
+    get_head_boundary(8115, 0);
+
+    // Empty POST has 93 bytes without caller fields.
+
+    post_head_boundary(8093, 8191);
+    post_head_boundary(8094, 8192);
+    post_head_boundary(8095, 0);
+}
+
+fn body_success(n: usize, expected_head: &[u8]) {
+    let u = parse_bytes(b"https://x").unwrap();
+    let body = repeated(n);
+    let result = post(&u, &[], body.as_slice()).unwrap();
+
+    assert!(result.len() >= expected_head.len());
+    let (head, payload) = result.as_slice().split_at(expected_head.len());
+
+    assert!(head == expected_head);
+    assert!(payload == body.as_slice());
+}
+
+#[test]
+fn body_boundaries() {
+    body_success(
+        1048575,
+        b"POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: 1048575\r\n\r\n",
+    );
+
+    body_success(
+        1048576,
+        b"POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: 1048576\r\n\r\n",
+    );
+
+    let u = parse_bytes(b"https://x").unwrap();
+    let body = repeated(1048577);
+
+    assert!(post(&u, &[], body.as_slice()).is_none());
+}
+
+#[test]
+fn decimal_width_transitions() {
+    body_success(
+        9,
+        b"POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: 9\r\n\r\n",
+    );
+
+    body_success(
+        99,
+        b"POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: 99\r\n\r\n",
+    );
+
+    body_success(
+        100,
+        b"POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: 100\r\n\r\n",
+    );
+
+    body_success(
+        1000000,
+        b"POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: 1000000\r\n\r\n",
+    );
+}
+
+#[test]
+fn oversized_name() {
+    let u = parse_bytes(b"https://x").unwrap();
+    let name = repeated(8193);
+    let h = pair(name.as_slice(), b"");
+
+    assert!(get(&u, &[h]).is_none());
+    assert!(post(&u, &[h], b"").is_none());
+}

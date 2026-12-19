@@ -1,0 +1,164 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Exact HTTP/1.1 request serialization for the bounded client profile.
+--
+-- Header syntax is adapted from martinshane/rattle-web
+-- http/specs/Lib.antt.
+--
+-- Decimal Content-Length uses the same standard-library specification
+-- as martinshane/rattle-web site/specs/Lib.antt.
+
+pub mod Safety
+
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [],
+    cond, eqb, false, leb, length, ltb, not, true, ℕ,
+    ◌&&◌, ◌||◌, ◌+◌, ◌++◌, ◌∷◌
+
+from Rattle.url.specs use
+    Bytes, Parts, target, contains, same_name, every
+
+from Rattle.core.specs.Text.Char use
+    is_ascii_alphanumeric, is_ascii_graphic
+
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from RattleOwnership.References use RefValue
+from text.TextBytes use bytes
+
+abbrev pub Header : Type 0
+Header = RefValue Bytes × RefValue Bytes
+
+abbrev pub max_head : ℕ
+max_head = 8192
+
+abbrev pub max_headers : ℕ
+max_headers = 32
+
+abbrev pub max_body : ℕ
+max_body = 1048576
+
+abbrev pub crlf : Bytes
+crlf = [ 13, 10 ]
+
+-- ---- Caller-supplied fields
+
+abbrev pub token : ℕ → Bool
+token b =
+    is_ascii_alphanumeric b
+    || contains b (bytes "!#$%&'*+-.^_`|~")
+
+abbrev pub value_byte : ℕ → Bool
+value_byte b =
+    eqb b 9 || eqb b 32 || is_ascii_graphic b
+
+abbrev pub forbidden : Bytes → Bool
+forbidden name =
+    same_name name (bytes "host")
+    || same_name name (bytes "content-length")
+    || same_name name (bytes "transfer-encoding")
+    || same_name name (bytes "connection")
+    || same_name name (bytes "expect")
+    || same_name name (bytes "upgrade")
+    || same_name name (bytes "accept-encoding")
+
+abbrev pub valid : Header → Bool
+valid h =
+    (ltb 0 (length h.0.now) && not (forbidden h.0.now))
+    && (every token h.0.now && every value_byte h.1.now)
+
+abbrev pub field : Header → Bytes
+field h = h.0.now ++ bytes ": " ++ h.1.now
+
+abbrev pub rows : List Header → List Bytes
+rows [] = []
+rows (h ∷ hs) = field h ∷ rows hs
+
+-- ---- Generated lines
+
+abbrev pub request_line : Bytes → Parts → Bytes
+request_line method u =
+    method ++ target u ++ bytes " HTTP/1.1"
+
+abbrev pub host_line : Parts → Bytes
+host_line u = bytes "Host: " ++ u.authority
+
+abbrev pub close_line : Bytes
+close_line = bytes "Connection: close"
+
+abbrev pub identity_line : Bytes
+identity_line = bytes "Accept-Encoding: identity"
+
+abbrev pub length_line : ℕ → Bytes
+length_line n =
+    bytes "Content-Length: " ++ of_natural n
+
+abbrev pub common :
+    Bytes → Parts → List Bytes → List Bytes
+common method u later =
+    request_line method u
+    ∷ host_line u
+    ∷ close_line
+    ∷ identity_line
+    ∷ later
+
+-- false denotes GET, true denotes POST.
+
+abbrev pub initial : Bool → Parts → ℕ → List Bytes
+initial false u _ = common (bytes "GET ") u []
+initial true u n = common (bytes "POST ") u [ length_line n ]
+
+-- ---- Exact wire bytes
+
+-- Each line receives exactly one CRLF here.
+-- The terminating empty line is added separately by head.
+
+abbrev pub emit : List Bytes → Bytes
+emit [] = []
+emit (line ∷ later) = (line ++ crlf) ++ emit later
+
+abbrev pub fixed : Bool → Parts → ℕ → Bytes
+fixed post u n = emit (initial post u n)
+
+abbrev pub extras : List Header → Bytes
+extras hs = emit (rows hs)
+
+abbrev pub head :
+    Bool → Parts → ℕ → List Header → Bytes
+head post u n hs =
+    fixed post u n ++ (extras hs ++ crlf)
+
+-- ---- Length policy
+
+-- The executable implementation computes this bounded result
+-- before allocating the output vector.
+
+abbrev pub bounded : ℕ → Option ℕ
+bounded n = cond (leb n max_head) (Some n) None
+
+abbrev pub measured : ℕ → List Header → Option ℕ
+measured used hs =
+    bounded (used + length (extras hs) + 2)
+
+abbrev pub limits :
+    Bool → List Header → Bytes → Bool
+limits post hs body =
+    leb (length hs) max_headers
+    && leb (length body) max_body
+    && (post || eqb (length body) 0)
+
+abbrev pub accepts :
+    Bool → Parts → List Header → Bytes → Bool
+accepts post u hs body =
+    limits post hs body
+    && (leb (length (head post u (length body) hs)) max_head
+        && every valid hs)
+
+-- The result includes every byte of the supplied body.
+-- GET is accepted only with an empty body.
+
+abbrev pub build :
+    Bool → Parts → List Header → Bytes → Option Bytes
+build post u hs body =
+    cond (accepts post u hs body)
+      (Some (head post u (length body) hs ++ body))
+      None

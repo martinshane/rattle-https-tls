@@ -11,11 +11,13 @@ from Rattle.url.specs use
     ordinary, allowed, next_pending, chars,
     valid_path, query_chars, query_suffix, query_ok,
     target, checks, ValidParts, pack,
-    split, path_of, emit, with_host, finish,
+    split, push, suffix, every, contains,
+    path_of, emit, with_host, finish,
     with_path, with_query, body, header, parse_url
 
 from Rattle.core.specs.Sequences.Search use starts_with
-from Rattle.core.specs.Text.Char use is_ascii_hexdigit
+from Rattle.core.specs.Text.Char use
+    is_ascii_digit, is_ascii_hexdigit, is_ascii_graphic
 from Rattle.std.specs.System.Path.Parts use Lacks
 
 from RattleGenerated.Prelude use
@@ -25,11 +27,14 @@ from RattleGenerated.Prelude use
     ◌&&◌, ◌||◌, ◌++◌, ◌∷◌, ◌+◌,
     ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌
 
-from native.Bool use leb-eq-true_iff, ltb-eq-true_iff
+from native.Bool use
+    eqb-eq-true_iff, eqb-eq-false_iff,
+    leb-eq-true_iff, ltb-eq-true_iff
 from native.List use length-append
 from std.Bool use and-eq-true_iff, true≢false
 from std.Option use none-ne-some, some-injective
 from std.Path use ap, subst, sym, ◌∙◌
+from text.TextBytes use bytes
 
 -- ---- Successful construction
 
@@ -99,7 +104,7 @@ parse_valid xs u e =
 
 -- ---- Byte exclusion
 
-different :
+pub different :
     (f : ℕ → Bool) (x k : ℕ)
     → f x ≡ true
     → f k ≡ false
@@ -107,7 +112,7 @@ different :
 different f x k hit miss same =
     true≢false (sym hit ∙ ap f same ∙ miss)
 
-both :
+pub both :
     (k : ℕ) (xs ys : Bytes)
     → Lacks k xs
     → Lacks k ys
@@ -216,15 +221,29 @@ Clean xs =
     × Lacks 13 xs
     × Lacks 32 xs
 
+-- is_ascii_graphic is exactly the closed interval 33 through 126.
+
+abbrev pub Visible : Bytes → Type 0
+Visible xs =
+    (k : ℕ) → is_ascii_graphic k ≡ false → Lacks k xs
+
+pub visible_clean : (xs : Bytes) → Visible xs → Clean xs
+visible_clean _ ok =
+    (ok 0 refl, ok 10 refl, ok 13 refl, ok 32 refl)
+
 pub record Safe (u : Parts) : Type 0 where
   pub host_nonempty : 0 < length u.host
   pub host_bound : length u.host ≤ 253
   pub port_nonzero : 0 < u.port
   pub port_bound : u.port ≤ 65535
   pub host_clean : Clean u.host
+  pub authority_clean : Clean u.authority
+  pub authority_bound : length u.authority ≤ 259
+  pub authority_visible : Visible u.authority
   pub target_slash : starts_with eqb (target u) [ 47 ] ≡ true
   pub target_bound : length (target u) ≤ 2048
   pub target_clean : Clean (target u)
+  pub target_visible : Visible (target u)
 
 lead :
     (xs ys : Bytes)
@@ -265,6 +284,137 @@ target_clean u path_ok query_good =
      target_clear 32 u (λ e. absurd (omega only e))
        refl refl refl refl path_ok query_good)
 
+-- ---- Visible ASCII
+
+outside :
+    (k : ℕ) (xs : Bytes)
+    → is_ascii_graphic k ≡ false
+    → every is_ascii_graphic xs ≡ true
+    → contains k xs ≡ false
+outside _ [] _ _ = refl
+outside k (x ∷ xs) bad good =
+    let p = (and-eq-true_iff
+        (is_ascii_graphic x)
+        (every is_ascii_graphic xs)).0 good in
+    let miss = (eqb-eq-false_iff x k).1
+        (different is_ascii_graphic x k p.0 bad) in
+    grind only (miss, outside k xs bad p.1)
+
+ordinary_miss :
+    (q : Bool) (k : ℕ)
+    → is_ascii_graphic k ≡ false
+    → ordinary q k ≡ false
+ordinary_miss q k bad =
+    let punct = outside k
+        (bytes "-._~!$&'()*+,;=:@/") bad refl in
+    grind only (bad, punct)
+
+host_visible :
+    (xs : Bytes)
+    → labels 0 false false xs ≡ true
+    → Visible xs
+host_visible xs ok k bad =
+    labels_clear k 0 false false xs (grind only bad) ok
+
+target_visible :
+    (u : Parts)
+    → chars false 0 u.path ≡ true
+    → query_chars u.query ≡ true
+    → Visible (target u)
+target_visible u path_ok query_good k bad =
+    target_clear k u
+      (different is_ascii_graphic 63 k refl bad)
+      (grind only bad)
+      (ordinary_miss false k bad)
+      (ordinary_miss true k bad)
+      (grind only bad)
+      path_ok query_good
+
+-- ---- Reconstruct the authority from its first colon
+
+-- Specialised version of the decomposition in Grammar.antt.
+-- Keeping it here avoids a dependency on the separate grammar crate.
+
+abbrev Joined : Bytes → Pieces → Type 0
+Joined a p = a ≡ p.0 ++ suffix 58 p.1
+
+join_step :
+    (x : ℕ) (xs : Bytes) (p : Pieces)
+    → Joined xs p
+    → (b : Bool)
+    → eqb x 58 ≡ b
+    → Joined (x ∷ xs)
+        (cond b ([], Some xs) (push x p))
+join_step x xs _ _ true e =
+    ap (λ k. k ∷ xs) ((eqb-eq-true_iff x 58).0 e)
+join_step x _ _ h false _ =
+    ap (λ ys. x ∷ ys) h
+
+joined : (a : Bytes) → Joined a (split 58 a)
+joined [] = refl
+joined (x ∷ xs) =
+    join_step x xs (split 58 xs)
+      (joined xs) (eqb x 58) refl
+
+digits_clear :
+    (k : ℕ) (xs : Bytes)
+    → is_ascii_digit k ≡ false
+    → every is_ascii_digit xs ≡ true
+    → Lacks k xs
+digits_clear _ [] _ _ = tt
+digits_clear k (x ∷ xs) forbidden ok =
+    let p = (and-eq-true_iff
+        (is_ascii_digit x)
+        (every is_ascii_digit xs)).0 ok in
+    (different is_ascii_digit x k p.0 forbidden,
+     digits_clear k xs forbidden p.1)
+
+-- A supplied suffix consists of one colon and at most five digits.
+
+port_tail :
+    (ds : Option Bytes) (n : ℕ)
+    → port_of ds ≡ Some n
+    → Visible (suffix 58 ds)
+      × (length (suffix 58 ds) ≤ 6)
+port_tail None _ _ = ((λ _ _. tt), omega)
+port_tail (Some xs) n e =
+    let ok : every is_ascii_digit xs ≡ true =
+        grind only e in
+    let few : length xs ≤ 5 =
+        grind only e in
+    ((λ k bad.
+        (different is_ascii_graphic 58 k refl bad,
+         digits_clear k xs (grind only bad) ok)),
+     omega only few)
+
+abbrev Authority : Bytes → Type 0
+Authority a = Visible a × (length a ≤ 259)
+
+authority_safe :
+    (u : Parts)
+    → ValidParts u
+    → Visible u.host
+    → length u.host ≤ 253
+    → Authority u.authority
+authority_safe u valid visible bound =
+    let ds = (split 58 u.authority).1 in
+    let s = suffix 58 ds in
+    let tail = port_tail ds u.port valid.1 in
+    let whole : u.authority ≡ u.host ++ s =
+        joined u.authority
+        ∙ ap (λ h. h ++ s) valid.0 in
+    let together : Visible (u.host ++ s) =
+        λ k bad.
+          both k u.host s
+            (visible k bad)
+            (tail.0 k bad) in
+    let fits : length u.host + length s ≤ 259 =
+        omega only (bound, tail.1) in
+    subst Authority (sym whole)
+      (together, rw (length-append u.host s) fits)
+
+-- ---- Assemble the public safety facts
+
 pub valid_safe :
     (u : Parts)
     → ValidParts u
@@ -300,18 +450,27 @@ valid_safe u valid =
         (leb-eq-true_iff
           (length u.path + length (query_suffix u.query)) 2048).0
           query.0 in
+    let bound =
+        (leb-eq-true_iff (length u.host) 253).0 bounds.1 in
+    let authority =
+        authority_safe u valid
+          (host_visible u.host host.1) bound in
     record {
       host_nonempty =
           (ltb-eq-true_iff 0 (length u.host)).0 bounds.0;
-      host_bound =
-          (leb-eq-true_iff (length u.host) 253).0 bounds.1;
+      host_bound = bound;
       port_nonzero = port.0;
       port_bound = port.1;
       host_clean = host_clean u.host host.1;
+      authority_clean =
+          visible_clean u.authority authority.0;
+      authority_bound = authority.1;
+      authority_visible = authority.0;
       target_slash = lead u.path (query_suffix u.query) path.0;
       target_bound =
           rw (length-append u.path (query_suffix u.query)) fits;
       target_clean = target_clean u path.1 query.1;
+      target_visible = target_visible u path.1 query.1;
     }
 
 pub parse_safe :

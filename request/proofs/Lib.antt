@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Adapted from martinshane/rattle-web http/proofs/Lib.antt,
+-- site/proofs/Lib.antt and the existing url/proofs/Scanning.antt.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use is_nil
+from Rattle.core.specs.Lemmas.Numbers.Decimal use last_digit
+from Rattle.core.specs.Numbers.Decimal use of_natural
+
+from Rattle.request.crate.needs use size-width-returns-goal
+
+from Rattle.url.specs use
+    Bytes, Parts, target, empty, same_name
+
+from Rattle.request.specs use
+    Header, extras, fixed, head
+
+from RattleGenerated.Prelude use
+    Bool, List, [], eqb, false, length, refl, true, ℕ,
+    ◌+◌, ◌∷◌, ◌≡◌
+
+from native.List use lengths
+from std.List use append-nil, append_assoc
+
+-- ---- Shared byte scan facts
+
+pub empty_eq : (xs : Bytes)
+    → eqb (length xs) 0 ≡ empty xs
+empty_eq [] = refl
+empty_eq (_ ∷ _) = grind_qf
+
+pub same_name_empty : (xs : Bytes)
+    → same_name [] xs ≡ empty xs
+same_name_empty [] = refl
+same_name_empty (_ ∷ _) = refl
+
+-- ---- Exact generated-line lengths
+
+-- These identities account for every space, colon and CRLF.
+-- The final empty line is counted separately.
+
+pub get_size :
+    (u : Parts) (n : ℕ)
+    → length (fixed false u n)
+        ≡ length (target u) + length u.authority + 69
+get_size u n = grind only lengths
+
+pub post_size :
+    (u : Parts) (n : ℕ)
+    → length (fixed true u n)
+        ≡ length (target u) + length u.authority
+          + 88 + length (of_natural n)
+post_size u n = grind only lengths
+
+pub extra_size :
+    (h : Header) (hs : List Header)
+    → length (extras (h ∷ hs))
+        ≡ length h.0.now + length h.1.now
+          + 4 + length (extras hs)
+extra_size h hs = grind only lengths
+
+pub head_size :
+    (post : Bool) (u : Parts) (n : ℕ) (hs : List Header)
+    → length (head post u n hs)
+        ≡ length (fixed post u n) + length (extras hs) + 2
+head_size post u n hs = grind only lengths
+
+-- ---- Local tactics
+
+pub ruleset default_tactic =
+    (auto, append-nil, append_assoc)
+
+pub ruleset fields-empty-default_tactic =
+    (auto, empty_eq, is_nil)
+
+pub ruleset fields-same_name-default_tactic =
+    (auto, is_nil, empty_eq, same_name_empty)
+
+pub ruleset size-fixed-default_tactic =
+    (auto, get_size, post_size)
+
+pub ruleset size-measure-default_tactic =
+    (auto, extra_size)
+
+pub ruleset build-default_tactic =
+    (auto, append-nil, append_assoc, head_size)
+
+-- ---- Decimal width
+
+-- Standard-library precedent:
+-- rattle/library/std/proofs/System/Net/Showing.antt.
+
+pub size-width-returns {𝓁} :
+    size-width-returns-goal {𝓁}
+size-width-returns it =
+    grind (lengths, last_digit it.args.n)

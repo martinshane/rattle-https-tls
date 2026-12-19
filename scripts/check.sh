@@ -19,16 +19,19 @@ else
 fi
 
 python3 -B tests/fixtures/urls.py
+python3 -B tests/fixtures/requests.py
 
-echo 'Checking the URL library and grammar theorem'
+echo 'Checking the URL library, grammar theorem and request builder'
 /usr/bin/time -v bazel --batch build "${flags[@]}" \
     //url:url \
-    //url/grammar:url_grammar
+    //url/grammar:url_grammar \
+    //request:request
 
-echo 'Checking the URL test harness and running the tests'
+echo 'Checking the URL and request test harnesses and running the tests'
 /usr/bin/time -v bazel --batch test "${flags[@]}" \
     --test_output=errors \
-    //url:url_test
+    //url:url_test \
+    //request:request_test
 
 if [[ -r /sys/fs/cgroup/memory.peak ]]; then
     printf 'Cgroup memory.peak (bytes) %s\n' "$(cat /sys/fs/cgroup/memory.peak)"

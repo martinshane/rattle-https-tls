@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Caller header validation.
+//!
+//! Adapted from martinshane/rattle-web http/src/fields.rt and
+//! martinshane/rattle-https-tls url/src/scan.rt.
+
+use crate::Header;
+
+ghost {
+    from Rattle.url.specs use
+        empty, contains, same_name, every
+};
+
+#[total]
+fn empty(input: &[u8]) -> bool
+    ensures { result ≡ empty input.now }
+{
+    input.is_empty()
+}
+
+#[total]
+fn same_name(left: &[u8], right: &[u8]) -> bool
+    ensures { result ≡ same_name left.now right.now }
+{
+    let mut a = left;
+    let mut b = right;
+
+    'compare: loop {
+        match a.split_first() {
+            None => return empty(b),
+            Some((x, xs)) => {
+                let Some((y, ys)) = b.split_first() else {
+                    return false;
+                };
+
+                if !x.eq_ignore_ascii_case(y) {
+                    return false;
+                }
+
+                a = xs;
+                b = ys;
+            }
+        }
+    }
+}
+
+#[total]
+fn has(input: &[u8], wanted: u8) -> bool
+    ensures { result ≡ contains wanted input.now }
+{
+    for &b in input {
+        if b == wanted {
+            return true;
+        }
+    }
+    false
+}
+
+#[total]
+fn token(b: u8) -> bool
+    ensures { result ≡ specs.token b }
+{
+    b.is_ascii_alphanumeric() || has(b"!#$%&'*+-.^_`|~", b)
+}
+
+#[total]
+fn value_byte(b: u8) -> bool
+    ensures { result ≡ specs.value_byte b }
+{
+    b == b'\t' || b == b' ' || b.is_ascii_graphic()
+}
+
+#[total]
+fn name_chars(input: &[u8]) -> bool
+    ensures { result ≡ every specs.token input.now }
+{
+    for &b in input {
+        if !token(b) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn value_chars(input: &[u8]) -> bool
+    ensures { result ≡ every specs.value_byte input.now }
+{
+    for &b in input {
+        if !value_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn forbidden(name: &[u8]) -> bool
+    ensures { result ≡ specs.forbidden name.now }
+{
+    same_name(name, b"host")
+        || same_name(name, b"content-length")
+        || same_name(name, b"transfer-encoding")
+        || same_name(name, b"connection")
+        || same_name(name, b"expect")
+        || same_name(name, b"upgrade")
+        || same_name(name, b"accept-encoding")
+}
+
+#[total]
+fn valid(h: &Header<'_>) -> bool
+    ensures { result ≡ specs.valid h.now }
+{
+    h.0.len() > 0
+        && !forbidden(h.0)
+        && name_chars(h.0)
+        && value_chars(h.1)
+}
+
+#[total]
+pub fn all(headers: &[Header<'_>]) -> bool
+    ensures { result ≡ every specs.valid headers.now }
+{
+    for h in headers {
+        if !valid(h) {
+            return false;
+        }
+    }
+    true
+}

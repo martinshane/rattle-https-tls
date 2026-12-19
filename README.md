@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The URL parser is proven, and a C call from this module links and gets a verdict that names its one foreign axiom (see [What is proven so far](#what-is-proven-so-far)). The request builder, response parser, JSON parser and TLS layer are not yet implemented, so this library cannot make an HTTPS request yet. Rattle itself is an unaudited research preview.
+> **Status: early work in progress.** The URL parser and the GET/POST request builder are proven, and a C call from this module links and gets a verdict that names its one foreign axiom (see [What is proven so far](#what-is-proven-so-far)). The response parser, JSON parser and TLS layer are not yet implemented, so this library cannot make an HTTPS request yet. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -27,7 +27,7 @@ The current scope assumes caller-supplied serialized JSON. JSON encoding and str
 | Layer | How it is handled |
 |---|---|
 | URL parsing (`https://` only, DNS hostnames, port, path, query) | **Proven** in Rattle, FFI-free (`url/`) |
-| GET and POST request construction (validated headers, bounded POST bodies) | Planned: proven in Rattle |
+| GET and POST request construction (validated headers, bounded POST bodies) | **Proven** in Rattle, FFI-free (`request/`) |
 | HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | Planned: proven in Rattle |
 | JSON parsing | Planned: proven in Rattle |
 | TLS 1.2, certificate and hostname validation | Trusted BearSSL implementation and configuration |
@@ -77,7 +77,10 @@ What the compiler checked (upstream rev `3237c149`, `--define=checked=off`):
   for any accepted URL, the host is 1–253 bytes, the port is 1–65535, the
   request target starts with `/` and is at most 2048 bytes, and neither
   the host nor the raw target contains a NUL, CR, LF or space byte.
-  This property applies before any decoding by the caller.
+  This property applies before any decoding by the caller. The same
+  theorem also states that the authority (host plus any explicit port)
+  is at most 259 bytes and that the authority and request target contain
+  only visible ASCII (bytes 33–126), which the request builder relies on.
 - **Independent grammar** (`url/specs/Grammar.antt`, separate target
   `//url/grammar:url_grammar`): the parser accepts an input exactly when a
   concatenation-based decomposition grammar describes every byte of it
@@ -95,6 +98,47 @@ These are library proofs about Rattle's intermediate representation (MIR).
 The `url` crate has no foreign code, but a library build alone does not
 establish an executable-level guarantee. That requires a verified whole
 program under [Rattle's threat model](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md#L57).
+
+### `request`: GET and POST request bytes
+
+`request::get(&Url, &[Header])` and `request::post(&Url, &[Header], &[u8])`
+return `Option<Vec<u8>>`, where `Header` is a borrowed `(name, value)` pair
+of byte slices.
+
+- The request line is `GET`/`POST`, the URL's target and `HTTP/1.1`. The
+  builder writes `Host` (the URL's authority, keeping an explicit port),
+  `Connection: close` and `Accept-Encoding: identity` itself.
+- POST always gets exactly one decimal `Content-Length`, including `0`.
+  GET has no body and no `Content-Length`.
+- Caller headers keep their order and spelling. Names must be nonempty
+  HTTP tokens; values may contain only visible ASCII, space and tab, so no
+  CR, LF, NUL or DEL. Caller headers named `Host`, `Content-Length`,
+  `Transfer-Encoding`, `Connection`, `Expect`, `Upgrade` or
+  `Accept-Encoding` (any letter case) are rejected.
+- At most 32 caller headers, a body of at most 1 MiB and a head of at
+  most 8,192 bytes, all checked before the output is allocated. Anything
+  else returns `None`.
+
+What the compiler checked (same revision and flags):
+
+- **Exact result.** `get` and `post` return exactly what the executable
+  specification ([`request/specs/Lib.antt`](request/specs/Lib.antt))
+  returns, including every rejection. `bazel build //request:request`
+  passes.
+- **Independent framing theorem** (`request/specs/Safety.antt`,
+  `build_safe`): for any accepted request, the head is a list of nonempty
+  lines with no CR or LF inside them, each followed by the CRLF the builder
+  writes, then the blank line; the head is at most 8,192 bytes; and the
+  caller's body follows unchanged. A caller cannot inject a header line.
+- **Tests and mutations.** All 9 test functions passed (`bazel test
+  //request:request_test`), including injection attempts, mixed-case
+  overrides and every limit ±1. Ten deliberate changes were each rejected
+  by a named proof goal ([MUTATIONS.md](MUTATIONS.md)). R10 changes code
+  and reference together to let CR into header values; only the
+  independent framing theorem catches it.
+
+As with `url`, these are library proofs at the MIR level, not yet an
+executable-level guarantee.
 
 ### `ffi_smoke`: C call with a named axiom (toolchain check, not TLS)
 
@@ -127,20 +171,31 @@ missed that note, but the [Python reference](tests/fixtures/urls.py)
 flagged the mismatch. The corrected test rejects `https://example.com:/`
 instead: the colon introduces a port with no digits.
 
-Run `python3 -B tests/fixtures/urls.py` to check the expected answers.
-That command does not execute the Rattle parser. The Rattle test target
+In the request builder round, Codex's proposed files compiled and proved
+on the first compiler run except for two things: a missing `Bool` import,
+which Codex itself flagged in prose after the code block and which was
+applied before compiling, and one test helper whose `split_at` call the
+compiler could not show was in bounds. That test now asserts the length
+first; no library contract changed.
+
+Run `python3 -B tests/fixtures/urls.py` and
+`python3 -B tests/fixtures/requests.py` to check the expected answers.
+Those commands do not execute the Rattle code. The Rattle test target
 and proof builds above check the implementation.
 
 ## Milestones
 
 1. Bootstrap Rattle and obtain a verdict for a C call with an explicit axiom. *(done)*
 2. Fetch a bounded response through BearSSL and test certificate failures.
-3. Prove the URL *(done)*, request and HTTP/1.1 response contracts, including
+3. Prove the URL *(done)*, request *(done)* and HTTP/1.1 response contracts, including
    Content-Length and chunked response framing. Support GET and POST with
    validated caller-supplied headers and bounded POST bodies. Reject header
    injection and caller overrides of Host, Content-Length and Transfer-Encoding.
 4. Specify and prove a bounded JSON parser.
 5. Demonstrate a public API request and automate independent proof checks.
+   *(CI started: [GitHub Actions](.github/workflows/check.yml) rechecks the
+   FFI-free crates from source with the public toolchain image on a free
+   runner; the first URL-only run took 14.5 minutes with one job.)*
 
 ## Requirements
 

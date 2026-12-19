@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Bounded HTTP/1.1 GET and POST request construction.
+//!
+//! The URL provides a validated authority and origin-form target.
+//! Caller headers borrow their name and value bytes.
+//! The builder preserves their order and spelling.
+//!
+//! All size and syntax checks precede allocation of the wire bytes.
+
+#![targets("x86_64-linux")]
+
+mod fields;
+mod size;
+mod wire;
+
+#[cfg(test)]
+mod tests;
+
+use url::Url;
+
+/// One borrowed header name and value.
+pub type Header<'a> = (&'a [u8], &'a [u8]);
+
+#[total]
+fn build(
+    post: bool,
+    u: &Url<'_>,
+    headers: &[Header<'_>],
+    body: &[u8],
+) -> Option<Vec<u8>>
+    ensures {
+        result ≡ specs.build post u.now headers.now body.now
+    }
+{
+    if headers.len() > 32 || body.len() > 1048576 {
+        return None;
+    }
+
+    if !post && body.len() != 0 {
+        return None;
+    }
+
+    let used = size::fixed(post, u, body.len());
+    let head_len = size::measure(used, headers)?;
+
+    if !fields::all(headers) {
+        return None;
+    }
+
+    let capacity = head_len + body.len();
+
+    let start = wire::fixed(post, u, body.len(), capacity);
+    let mut out = wire::append(start, headers);
+
+    out.extend_from_bytes(b"\r\n");
+    out.extend_from_bytes(body);
+
+    Some(out)
+}
+
+/// Build an HTTP/1.1 GET request with no body or Content-Length.
+#[total]
+pub fn get(
+    u: &Url<'_>,
+    headers: &[Header<'_>],
+) -> Option<Vec<u8>>
+    ensures {
+        result ≡ specs.build false u.now headers.now []
+    }
+{
+    build(false, u, headers, b"")
+}
+
+/// Build an HTTP/1.1 POST request.
+///
+/// Content-Length is always generated, including for an empty body.
+#[total]
+pub fn post(
+    u: &Url<'_>,
+    headers: &[Header<'_>],
+    body: &[u8],
+) -> Option<Vec<u8>>
+    ensures {
+        result ≡ specs.build true u.now headers.now body.now
+    }
+{
+    build(true, u, headers, body)
+}

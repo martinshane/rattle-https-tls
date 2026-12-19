@@ -117,3 +117,39 @@ package and requires the expected diagnostic in each failing build.
 Changing C alone may violate a foreign axiom without producing a
 Rattle proof failure. C behavior is covered separately by runtime
 tests and review of the trusted implementation.
+
+## HTTP request builder
+
+Run on 2026-12-19 on the same kind of RunPod pod (`--config=recheck`
+build of `//request:request`, which also checks the test harness's
+theorem). Each mutation was applied alone to a verified baseline; the
+baseline was restored and rebuilt green afterwards (rc 0).
+
+| ID | File | Mutation | Expected detection | Status |
+|---|---|---|---|---|
+| R01 | `request/src/wire.rt` | Remove the three writes of the generated Content-Length line in POST | `wire-fixed` exact bytes | Rejected: `wire-fixed` goal `returns` (line 84) |
+| R02 | `request/src/size.rt` | Change the final `total > 8190` guard to `total > 8189` | `size-measure` exact acceptance boundary | Rejected: `size-measure` goal `returns-then-total-gt8189-clause-exact` (line 97) |
+| R03 | `request/src/fields.rt` | Permit CR in `value_byte` | `fields-value_byte` exact result | Rejected: `fields-value_byte` goal `returns` (line 71) |
+| R04 | `request/src/fields.rt` | Remove the case-insensitive `accept-encoding` exclusion | `fields-forbidden` exact result | Rejected: `fields-forbidden` goal `returns` (line 107) |
+| R05 | `request/src/wire.rt` | Write `HTTP/1.0` in the request line | `wire-common` exact bytes | Rejected: `wire-common` goal `returns` (line 61) |
+| R06 | `request/src/lib.rt` | Change the body rejection threshold from `1048576` to `1048575` | `build` exact acceptance boundary | Rejected: `build` goal `returns-then-len-gt1048575` (line 37) |
+| R07 | `request/src/lib.rt` | Permit 33 caller headers | `build` exact header-count policy | Rejected: `build` goal `returns` (line 59) |
+| R08 | `request/src/wire.rt` | Replace `u.authority()` with `u.host()` | `wire-common` preservation of an explicit port | Rejected: `wire-common` goal `returns` (line 61) |
+| R09 | `request/src/size.rt` | Change the decimal recursion threshold from `n >= 10` to `n > 10` | `size-width` exact decimal width | Rejected: the `size-width-returns` answer in `request/proofs/Lib.antt:100` no longer proves (`grind` found no proof) |
+| R10 | `request/src/fields.rt`, `request/specs/Lib.antt` | Consistently permit raw CR in header values in both code and executable specification | Independent `field_good` proof in `request/specs/Safety.antt` | Rejected: `request/specs/Safety.antt:161` (`field_good`, byte 13): expected `value_byte 13 ≡ false` |
+
+```bash
+bazel build --jobs=12 --config=recheck //request:request
+bazel test --jobs=12 --config=recheck //request:request_test --test_output=errors
+python3 -B tests/fixtures/requests.py
+```
+
+R10 is the coordinated mutation. Add `b == b'\r'` to the implementation
+of `value_byte` and `eqb b 13` to the corresponding executable
+specification. Leave the independent framing theorem unchanged.
+
+The expected failure is the proof that a validated caller value lacks
+CR. A runtime fixture failure alone does not count as proof detection.
+
+Record the baseline commit, proof configuration, failing obligation
+and diagnostic for each completed mutation.
