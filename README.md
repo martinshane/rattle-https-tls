@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, and so are a bounded tokenizer that splits a whole JSON text into exact source ranges and a bounded document recognizer (`json::parse`) that checks arrays and objects are well formed, with a separate proof that everything it accepts fits an independent grammar for whole documents. Looking up one Boolean member of a root object (`json::lookup_bool`) is proven against both an executable specification and an independent meaning defined on that grammar. A GitHub GET demo program (`//demo/get:get`) now works end to end: it fetched two real pull requests over HTTPS and printed `merged=true` and `merged=false`; its verdict is conditional on the same one TLS axiom. The POST demo is not done yet. Rattle itself is an unaudited research preview.
+> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, and so are a bounded tokenizer that splits a whole JSON text into exact source ranges and a bounded document recognizer (`json::parse`) that checks arrays and objects are well formed, with a separate proof that everything it accepts fits an independent grammar for whole documents. Looking up one Boolean member of a root object (`json::lookup_bool`) and checking that one string member equals an expected value (`json::lookup_string_eq`) are proven against both executable specifications and independent meanings defined on that grammar. A GitHub GET demo program (`//demo/get:get`) now works end to end: it fetched two real pull requests over HTTPS and printed `merged=true` and `merged=false`; its verdict is conditional on the same one TLS axiom. The POST demo is not done yet. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -29,7 +29,7 @@ The current scope assumes caller-supplied serialized JSON. JSON encoding and str
 | URL parsing (`https://` only, DNS hostnames, port, path, query) | **Proven** in Rattle, FFI-free (`url/`) |
 | GET and POST request construction (validated headers, bounded POST bodies) | **Proven** in Rattle, FFI-free (`request/`) |
 | HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | **Proven** in Rattle, FFI-free (`response/`) |
-| JSON parsing | **In progress:** non-string values (`null`, `true`, `false`, numbers) and strings (short and `\uXXXX` escapes) a bounded tokenizer with exact source offsets, and a bounded document recognizer (arrays/objects, depth ≤ 64) proven equal to its executable specification and sound against an independent document grammar, plus Boolean root-member lookup (`lookup_bool`) proven against an independent meaning on that grammar, FFI-free (`json/`) |
+| JSON parsing | **In progress:** non-string values (`null`, `true`, `false`, numbers) and strings (short and `\uXXXX` escapes) a bounded tokenizer with exact source offsets, and a bounded document recognizer (arrays/objects, depth ≤ 64) proven equal to its executable specification and sound against an independent document grammar, plus Boolean root-member lookup (`lookup_bool`) and string-member equality (`lookup_string_eq`) proven against independent meanings on that grammar, FFI-free (`json/`) |
 | TLS 1.2, certificate and hostname validation | Trusted BearSSL 0.6 (sha256-pinned) and configuration; runtime-tested, not proven |
 | Socket I/O and TLS integration | Trusted C wrapper (`tls/c/`), one named axiom; runtime-tested, not proven |
 
@@ -503,6 +503,58 @@ What the compiler checked:
   missing `true` import. Everything else, including the mutual-induction
   proofs, built unchanged on the first full build.
 
+### `json`: eighth piece, string member equality
+
+`json::lookup_string_eq(input: &[u8], key: &str, expected: &str) -> Option<bool>`
+uses the same rules as `lookup_bool` to find exactly one root member
+whose decoded key equals `key`. If that member's value is a JSON string,
+it decodes the value and returns `Some(true)` when the decoded bytes
+equal `expected` byte for byte and `Some(false)` when they differ. It
+returns `None` for anything `json::parse` rejects, a non-object root, a
+missing key, two or more matching keys (even if only one holds a
+string) or a non-string value. `"rattle\u002dok"` therefore equals
+`rattle-ok`; `"e\u0301"` does not equal `é` (no Unicode normalization).
+This is the piece the POST demo needs (`"data"` in the echo reply).
+
+What the compiler checked:
+
+- **Exact result.** Every helper, the token loop and `lookup_string_eq`
+  return exactly what the executable specification
+  ([`json/specs/StringEq.antt`](json/specs/StringEq.antt)) returns.
+- **Independent meaning** ([`StringEqSound.antt`](json/specs/StringEqSound.antt)):
+  on the grammar derivation of the accepted input, `report` lists one
+  entry per matching root member (the raw string spelling, or nothing for
+  a non-string value). The theorem `result_iff` states both directions:
+  `lookup_string_eq` returns `Some b` if and only if the input parses,
+  that list has exactly one string entry, the string decoder's own grammar
+  gives its decoded bytes, and those bytes equal `expected` (`b = true`)
+  or differ from it (`b = false`). The reverse direction also keeps the
+  fact that the executable decoder produced those bytes, because decoder
+  completeness is not proven; as before, nothing is claimed about inputs
+  `json::parse` rejects.
+- **Tests and mutations.** 27 JSON test functions passed (2 new: a
+  28-case catalog with 6 equal, 6 unequal and 16 `None` results, including
+  the exact 286-byte reply postman-echo.com sent us; and 5 argument checks
+  such as the empty key, a surrogate pair and `e\u0301`). Thirteen
+  deliberate changes (V01–V13, [MUTATIONS.md](MUTATIONS.md)) were each
+  rejected. V13 flips the final comparison in both the code and the
+  executable specification, so those two still agree; it is rejected
+  only at `StringEqSound.antt:36:35` ("the two types differ only where one
+  has `list_eq eqb decoded expected` and the other has
+  `not (list_eq eqb decoded expected)`"), and with `StringEqSound.antt`
+  removed it **compiled and proved** (we ran that control). All 85
+  earlier JSON mutations were rerun and rejected again. Total: 98 JSON
+  mutations, all rejected.
+- **Fixtures.** `json_cases.py` checks the same 28 cases against its own
+  Python model (decode, count matching keys, then compare only real JSON
+  strings: its `Number` type is a `str` subclass, so it uses an exact type
+  check).
+- **How it was written.** Codex wrote the implementation, both
+  specification files, the proof, the tests and the mutation list in one
+  round, as new files plus a hash-checked edit script for six existing
+  files. This time it included the loop invariant, and everything built
+  and proved on the first try with no edits by Claude.
+
 ### `tls`: HTTPS transport (trusted C, conditional verdict)
 
 `tls::fetch(&Url, request, buffer)` sends request bytes to the URL's
@@ -681,7 +733,7 @@ and proof builds above check the implementation.
    injection and caller overrides of Host, Content-Length and Transfer-Encoding.
 4. Specify and prove a bounded JSON parser. *(in progress: non-string values and
    strings with short and `\uXXXX` escapes, a bounded tokenizer, array/object
-   structure and Boolean root-member lookup done; grammar completeness not proven)*
+   structure, Boolean root-member lookup and string-member equality done; grammar completeness not proven)*
 5. Demonstrate a public API request and automate independent proof checks.
    *(GET demo done: live GitHub run recorded above; POST demo not done.)*
    *(CI started: [GitHub Actions](.github/workflows/check.yml) rechecks the

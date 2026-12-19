@@ -24,6 +24,8 @@ pub mod Lookup
 pub mod LookupMeaning
 pub mod LookupSkip
 pub mod LookupSound
+pub mod StringEq
+pub mod StringEqSound
 
 from RattleGenerated.Prelude use
     Bool, List, Option, None, Some, [],

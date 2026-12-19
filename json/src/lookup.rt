@@ -22,7 +22,7 @@ impl Model for Seen {
 }
 
 #[total]
-fn matches(raw: &[u8], key: &[u8]) -> bool
+pub(crate) fn matches(raw: &[u8], key: &[u8]) -> bool
     ensures { result ≡ model.matches raw.now key.now }
 {
     let Some(decoded) = strings::content(raw) else {
@@ -118,7 +118,7 @@ fn visit(
 
 // Total even for arbitrary tapes. Grammar-valid openings always fit.
 #[total]
-fn level(depth: usize, kind: Kind<'_>) -> usize
+pub(crate) fn level(depth: usize, kind: Kind<'_>) -> usize
     ensures { result ≡ model.level depth kind }
 {
     match kind {
@@ -139,7 +139,7 @@ fn level(depth: usize, kind: Kind<'_>) -> usize
 }
 
 #[total]
-fn mark(kind: Kind<'_>, byte: u8) -> bool
+pub(crate) fn mark(kind: Kind<'_>, byte: u8) -> bool
     ensures { result ≡ model.mark kind byte }
 {
     match kind {

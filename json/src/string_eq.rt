@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Root string equality. Adapted from lookup.rt.
+//! Retain the spelling until the complete tape establishes uniqueness.
+
+use crate::lookup::{level, mark, matches};
+use crate::{Kind, Token, parse, scan, strings};
+use std::marker::Model;
+
+ghost { use Rattle.json.specs.StringEq as model };
+
+#[derive(Clone, Copy)]
+enum Seen<'a> {
+    Missing,
+    Once(Option<&'a [u8]>),
+    Many,
+}
+
+impl<'a> Model for Seen<'a> {
+    ghost Value = { model.Seen };
+    ghost Missing = { model.Missing };
+    ghost Once = { λ value. model.Once (model.view value) };
+    ghost Many = { model.Many };
+}
+
+#[total]
+fn spelling<'a>(kind: Kind<'a>) -> Option<&'a [u8]>
+    ensures { model.view result ≡ model.spelling kind }
+{
+    match kind {
+        Kind::Text(raw) => Some(raw),
+        _ => None,
+    }
+}
+
+#[total]
+fn first<'a>(tokens: &[Token<'a>]) -> Option<&'a [u8]>
+    ensures { model.view result ≡ model.first tokens.now }
+{
+    let (token, _) = tokens.split_first()?;
+    spelling(token.kind)
+}
+
+#[total]
+fn peek<'a>(tail: &[Token<'a>]) -> Option<&'a [u8]>
+    ensures { model.view result ≡ model.peek tail.now }
+{
+    let (_, values) = tail.split_first()?;
+    first(values)
+}
+
+// Once(None) means one match with a non-string value.
+#[total]
+fn note<'a>(seen: Seen<'a>, value: Option<&'a [u8]>) -> Seen<'a>
+    ensures { result ≡ model.note seen (model.view value) }
+{
+    match seen {
+        Seen::Missing => Seen::Once(value),
+        Seen::Once(_) => Seen::Many,
+        Seen::Many => Seen::Many,
+    }
+}
+
+#[total]
+fn answer<'a>(seen: Seen<'a>) -> Option<&'a [u8]>
+    ensures { model.view result ≡ model.answer seen }
+{
+    match seen {
+        Seen::Once(value) => value,
+        _ => None,
+    }
+}
+
+#[total]
+fn visit<'a>(
+    key: &[u8],
+    depth: usize,
+    ready: bool,
+    kind: Kind<'a>,
+    tail: &[Token<'a>],
+    seen: Seen<'a>,
+) -> Seen<'a>
+    ensures { result ≡ model.visit key.now depth ready kind tail.now seen }
+{
+    match kind {
+        Kind::Text(raw) => {
+            if ready && depth == 1 {
+                if matches(raw, key) {
+                    return note(seen, peek(tail));
+                }
+            }
+            seen
+        }
+        _ => seen,
+    }
+}
+
+#[total]
+fn walk<'a>(tokens: &[Token<'a>], key: &[u8]) -> Option<&'a [u8]>
+    ensures { model.view result ≡ model.walk tokens.now key.now 1 true model.Missing }
+{
+    let mut rest = tokens;
+    let mut depth = 1usize;
+    let mut ready = true;
+    let mut seen = Seen::Missing;
+
+    'search: loop {
+        let Some((token, tail)) = rest.split_first() else {
+            return answer(seen);
+        };
+
+        let kind = token.kind;
+        seen = visit(key, depth, ready, kind, tail, seen);
+        depth = level(depth, kind);
+        ready = mark(kind, b',');
+        rest = tail;
+    }
+}
+
+#[total]
+fn select<'a>(tokens: &[Token<'a>], key: &[u8]) -> Option<&'a [u8]>
+    ensures { model.view result ≡ model.select tokens.now key.now }
+{
+    let (root, rest) = tokens.split_first()?;
+    if !mark(root.kind, b'{') {
+        return None;
+    }
+    walk(rest, key)
+}
+
+#[total]
+fn compare(raw: &[u8], expected: &[u8]) -> Option<bool>
+    ensures { result ≡ model.compare raw.now expected.now }
+{
+    let decoded = strings::content(raw)?;
+    Some(scan::same(decoded.as_bytes(), expected))
+}
+
+#[total]
+fn check(raw: Option<&[u8]>, expected: &[u8]) -> Option<bool>
+    ensures { result ≡ model.check (model.view raw) expected.now }
+{
+    compare(raw?, expected)
+}
+
+/// Compare a unique decoded root string with expected, byte for byte.
+/// None covers invalid documents, non-object roots, absent or duplicate
+/// keys and non-string values. No normalization or case folding.
+#[total]
+pub fn lookup_string_eq(input: &[u8], key: &str, expected: &str) -> Option<bool>
+    ensures { result ≡ model.lookup_string_eq input.now key.now expected.now }
+{
+    let doc = parse(input)?;
+    let raw = select(doc.tokens(), key.as_bytes());
+    check(raw, expected.as_bytes())
+}

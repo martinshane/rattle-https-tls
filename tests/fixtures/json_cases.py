@@ -669,6 +669,23 @@ def main():
     if (len(lookups), hits, merged(large)) != (28, 9, ("hit", False)):
         raise AssertionError("lookup catalog")
     print("JSON lookup PASS 28 literals, 9 hits, 19 misses, 1 large object")
+
+    def echo_result(raw):
+        try:
+            values = unique(decode(raw), "data")
+        except ValueError:
+            return ("no_echo",)
+        # Number subclasses str. Only actual JSON strings qualify.
+        if len(values) == 1 and type(values[0]) is str:
+            return ("echo", values[0] == "rattle-ok")
+        return ("no_echo",)
+
+    echoes = read(SOURCE, "ECHO", echo_result)
+    counts = tuple(list(echoes.values()).count(row)
+                   for row in (("echo", True), ("echo", False), ("no_echo",)))
+    if counts != (6, 6, 16):
+        raise AssertionError(("echo catalog", counts))
+    print("JSON string equality PASS 28 literals, 6 equal, 6 unequal, 16 absent")
     boundaries()
 
     print("JSONTestSuite revision", REVISION)

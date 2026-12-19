@@ -710,3 +710,50 @@ The network test checks actual stdout and process exit status for both
 public GitHub endpoints. TLS authentication, authenticated closure and
 the linked executable remain subject to the documented trust boundary.
 Runtime observations are recorded separately from proof mutations.
+
+## JSON decoded string equality
+
+`json::lookup_string_eq` parses the complete document, selects a unique
+decoded root key and compares its decoded string value with the supplied
+expected string.
+
+Every matching key occupies a slot, including a key with a non-string
+value. Nested members do not contribute. Equality compares complete UTF-8
+byte sequences without normalization or case folding.
+
+`StringEqSound.antt` relates the tape walk to an independent fold over
+the document grammar. A successful result supplies a unique matching
+string spelling, a decoding witness and either equality or inequality
+with the expected byte sequence.
+
+Mutation definitions live in `tests/mutations/json-string-eq.json`.
+
+| ID | Change | Expected rejection | Result |
+|---|---|---|---|
+| V01 | Discard every string spelling | `string_eq-spelling` returns, string_eq.rt:31 | Rejected |
+| V02 | Inspect the colon as the value | `string_eq-peek` returns, string_eq.rt:49 | Rejected |
+| V03 | Lose the first matching member | `string_eq-note` returns, string_eq.rt:58 | Rejected |
+| V04 | Keep the first of two matching members | `string_eq-note` returns, string_eq.rt:59 | Rejected |
+| V05 | Recover uniqueness after multiple matches | `string_eq-note` returns, string_eq.rt:60 | Rejected |
+| V06 | Discard the unique candidate | `string_eq-answer` returns, string_eq.rt:69 | Rejected |
+| V07 | Count matches inside a nested container | `string_eq-visit` returns, string_eq.rt:87–89 | Rejected |
+| V08 | Compare the raw key spelling | `string_eq-visit` returns, string_eq.rt:88–89 | Rejected |
+| V09 | Treat the position after a colon as a possible key | `string_eq-walk` search-preserved, string_eq.rt:107–116 | Rejected |
+| V10 | Select array roots instead of object roots | `string_eq-select` returns, string_eq.rt:125–128 | Rejected |
+| V11 | Compare the raw value spelling | `string_eq-compare` returns, string_eq.rt:136 | Rejected |
+| V12 | Use the member name as the expected value | `string_eq-lookup_string_eq` returns, string_eq.rt:155 | Rejected |
+| V13 | Coordinated implementation and executable-spec reversal of equality | Independent `compared_exact`, StringEqSound.antt:36:35 | Rejected |
+
+V13 was rejected exactly at `StringEqSound.antt:36:35`: "the two types
+differ only where one has `list_eq eqb decoded expected` (expected) and
+the other has `not (list_eq eqb decoded expected)` (found)". The control
+removed only `StringEqSound.antt` and its registration in an isolated
+copy; with V13 applied that library **built and proved** (rc 0), so the
+independent theorem is what catches it. V01–V12 were each rejected at
+the named function's goals; the baseline was restored and rebuilt (rc 0).
+All 85 earlier JSON mutations (J, S, E, L, D, G, B) were rerun after this
+change and rejected again: 98 JSON mutations in total.
+
+The reverse direction of the semantic theorem is relative to the
+accepted document and string decoder. Decoder soundness supplies the
+independent `StringGrammar.Content` witness.

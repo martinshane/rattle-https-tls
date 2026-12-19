@@ -1,0 +1,82 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Complete parse, unique raw root spelling, decoded comparison.
+
+from Rattle.json.specs use Bytes, same
+from Rattle.json.specs.Strings use content
+from Rattle.json.specs.Tape use Kind, Primitive, Text, Mark, Tokens
+from Rattle.json.specs.Document use Parsed, parse
+from Rattle.json.specs.Lookup use matches, level, mark
+from RattleOwnership.References use RefValue
+from RattleGenerated.Prelude use
+    Bool, Option, Some, None, [], true, cond, eqb, not, ℕ, ◌∷◌, ◌&&◌
+
+-- As in url/specs/Lib.antt, Some [] is distinct from None.
+abbrev pub view : Option (RefValue Bytes) → Option Bytes
+view None = None
+view (Some raw) = Some raw.now
+
+pub data Seen : Type 0 where
+  Missing : Seen
+  Once : Option Bytes → Seen
+  Many : Seen
+
+abbrev pub spelling : Kind → Option Bytes
+spelling (Text raw) = Some raw
+spelling (Primitive _) = None
+spelling (Mark _) = None
+
+abbrev pub first : Tokens → Option Bytes
+first [] = None
+first (t ∷ _) = spelling t.kind
+
+abbrev pub peek : Tokens → Option Bytes
+peek [] = None
+peek (_ ∷ ts) = first ts
+
+abbrev pub note : Seen → Option Bytes → Seen
+note Missing v = Once v
+note (Once _) _ = Many
+note Many _ = Many
+
+abbrev pub answer : Seen → Option Bytes
+answer Missing = None
+answer (Once v) = v
+answer Many = None
+
+abbrev pub visit : Bytes → ℕ → Bool → Kind → Tokens → Seen → Seen
+visit key d ready (Text raw) ts s =
+    cond (ready && eqb d 1)
+      (cond (matches raw key) (note s (peek ts)) s)
+      s
+visit _ _ _ (Primitive _) _ s = s
+visit _ _ _ (Mark _) _ s = s
+
+abbrev pub walk : Tokens → Bytes → ℕ → Bool → Seen → Option Bytes
+walk [] _ _ _ s = answer s
+walk (t ∷ ts) key d ready s =
+    walk ts key (level d t.kind) (mark t.kind 44)
+      (visit key d ready t.kind ts s)
+
+abbrev pub select : Tokens → Bytes → Option Bytes
+select [] _ = None
+select (t ∷ ts) key =
+    cond (mark t.kind 123) (walk ts key 1 true Missing) None
+
+abbrev pub compared : Option Bytes → Bytes → Option Bool
+compared None _ = None
+compared (Some decoded) expected = Some (same decoded expected)
+
+abbrev pub compare : Bytes → Bytes → Option Bool
+compare raw expected = compared (content raw) expected
+
+abbrev pub check : Option Bytes → Bytes → Option Bool
+check None _ = None
+check (Some raw) expected = compare raw expected
+
+abbrev pub finish : Option Parsed → Bytes → Bytes → Option Bool
+finish None _ _ = None
+finish (Some doc) key expected = check (select doc.tokens key) expected
+
+abbrev pub lookup_string_eq : Bytes → Bytes → Bytes → Option Bool
+lookup_string_eq input key expected = finish (parse input) key expected

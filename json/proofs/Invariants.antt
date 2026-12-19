@@ -15,6 +15,7 @@ from Rattle.json.specs.Unicode use hex_digits
 use Rattle.json.specs.Tape as tape
 use Rattle.json.specs.Document as doc
 use Rattle.json.specs.Lookup as lk
+use Rattle.json.specs.StringEq as se
 
 from Rattle.json.crate.given use
     tape-tail-given,
@@ -26,7 +27,8 @@ from Rattle.json.crate.given use
     scan-tail-given,
     strings-closing-given,
     strings-unescape-given,
-    lookup-walk-given
+    lookup-walk-given,
+    string_eq-walk-given
 
 from Rattle.json.specs use
     left, digits, tail
@@ -134,5 +136,15 @@ lookup-walk = record {
   search = λ now.
       lk.walk now.args.tokens.now now.args.key.now 1 true lk.Missing
         ≡ lk.walk now.rest.now now.args.key.now now.depth now.ready now.seen;
+  search-measure = λ now. length now.rest;
+}
+
+-- The selected spelling is determined by the unread suffix and state.
+abbrev pub string_eq-walk {𝓁} :
+    string_eq-walk-given {𝓁, _}
+string_eq-walk = record {
+  search = λ now.
+      se.walk now.args.tokens.now now.args.key.now 1 true se.Missing
+        ≡ se.walk now.rest.now now.args.key.now now.depth now.ready now.seen;
   search-measure = λ now. length now.rest;
 }

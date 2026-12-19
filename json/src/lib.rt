@@ -20,6 +20,7 @@ mod strings;
 mod tape;
 mod document;
 mod lookup;
+mod string_eq;
 
 #[cfg(test)]
 mod tests;
@@ -37,6 +38,7 @@ pub use strings::parse_string;
 pub use tape::{Kind, Token, lex};
 pub use document::{Document, parse};
 pub use lookup::lookup_bool;
+pub use string_eq::lookup_string_eq;
 
 use std::marker::Model;
 

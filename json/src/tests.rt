@@ -9,7 +9,7 @@
 //! JSONTestSuite Copyright (c) 2016 Nicolas Seriot.
 //! See tests/fixtures/JSONTestSuite.LICENSE.
 
-use crate::{Atom, parse_atom};
+use crate::{Atom, lookup_string_eq, parse_atom};
 
 fn boolean(raw: &[u8], expected: bool) {
     match parse_atom(raw).unwrap() {
@@ -188,4 +188,55 @@ fn long_malformed_candidates() {
     spaces.extend_with_copies(b' ', 1048576);
 
     bad(spaces.as_slice());
+}
+
+fn echo(raw: &[u8], expected: bool) {
+    assert!(lookup_string_eq(raw, "data", "rattle-ok").unwrap() == expected);
+}
+
+fn no_echo(raw: &[u8]) {
+    assert!(lookup_string_eq(raw, "data", "rattle-ok").is_none());
+}
+
+#[test]
+fn echo_catalog() {
+    // BEGIN JSON ECHO CATALOG
+    echo(b"{\"data\":\"rattle-ok\"}", true);
+    echo(b"{\"data\":\"rattle\\u002dok\"}", true);
+    echo(b"{\"d\\u0061ta\":\"\\u0072attle\\u002Dok\"}", true);
+    echo(b"{\"x\":[{\"data\":0}],\"data\":\"rattle-ok\"}", true);
+    echo(b"{\"x\":1,\"x\":2,\"data\":\"rattle-ok\"}", true);
+    echo(b"{\"args\":{},\"data\":\"rattle-ok\",\"files\":{},\"form\":{},\"headers\":{\"host\":\"postman-echo.com\",\"accept-encoding\":\"gzip, br\",\"content-type\":\"text/plain\",\"accept\":\"*/*\",\"user-agent\":\"curl/8.5.0\",\"x-forwarded-proto\":\"https\",\"content-length\":\"9\"},\"json\":null,\"url\":\"https://postman-echo.com/post\"}", true);
+    echo(b"{\"data\":\"rattle-ok \"}", false);
+    echo(b"{\"data\":\"rattle-o\"}", false);
+    echo(b"{\"data\":\"\"}", false);
+    echo(b"{\"data\":\"rattle-ok\\u0000\"}", false);
+    echo(b"{\"data\":\"rattle\\\\u002dok\"}", false);
+    echo(b"{\"data\":\"Rattle-ok\",\"x\":{\"data\":\"rattle-ok\"}}", false);
+    no_echo(b"{\"data\":true}");
+    no_echo(b"{\"data\":9}");
+    no_echo(b"{\"data\":null}");
+    no_echo(b"{\"data\":[]}");
+    no_echo(b"{\"data\":{\"data\":\"rattle-ok\"}}");
+    no_echo(b"{\"data\":\"rattle-ok\",\"data\":\"rattle-ok\"}");
+    no_echo(b"{\"data\":\"rattle-ok\",\"dat\\u0061\":0}");
+    no_echo(b"{\"data\":null,\"data\":\"rattle-ok\"}");
+    no_echo(b"{\"data\":\"no\",\"data\":\"rattle-ok\"}");
+    no_echo(b"{\"x\":{\"data\":\"rattle-ok\"}}");
+    no_echo(b"{\"Data\":\"rattle-ok\",\"datax\":\"rattle-ok\"}");
+    no_echo(b"{}");
+    no_echo(b"[{\"data\":\"rattle-ok\"}]");
+    no_echo(b"{\"data\":\"\\uD800\"}");
+    no_echo(b"{\"data\":\"rattle-ok\"}!");
+    no_echo(b"{\"data\":\"rattle-ok\",\"x\":[0,]}");
+    // END JSON ECHO CATALOG
+}
+
+#[test]
+fn string_arguments() {
+    assert!(lookup_string_eq(b"{\"\":\"\"}", "", "").unwrap());
+    assert!(lookup_string_eq(b"{\"\\u0061\":\"\\uD834\\uDD1E\"}", "a", "𝄞").unwrap());
+    assert!(lookup_string_eq(b"{\"k\":\"\\n\\t\\/\"}", "k", "\n\t/").unwrap());
+    assert!(!lookup_string_eq(b"{\"k\":\"e\\u0301\"}", "k", "é").unwrap());
+    assert!(lookup_string_eq(b"{\"k\":9}", "k", "9").is_none());
 }

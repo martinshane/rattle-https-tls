@@ -1,0 +1,42 @@
+[
+  ["V01", [
+    ["json/src/string_eq.rt", "Kind::Text(raw) => Some(raw)", "Kind::Text(_) => None"]
+  ]],
+  ["V02", [
+    ["json/src/string_eq.rt", "    first(values)", "    first(tail)"]
+  ]],
+  ["V03", [
+    ["json/src/string_eq.rt", "Seen::Missing => Seen::Once(value)", "Seen::Missing => Seen::Missing"]
+  ]],
+  ["V04", [
+    ["json/src/string_eq.rt", "Seen::Once(_) => Seen::Many,", "Seen::Once(old) => Seen::Once(old),"]
+  ]],
+  ["V05", [
+    ["json/src/string_eq.rt", "Seen::Many => Seen::Many", "Seen::Many => Seen::Once(value)"]
+  ]],
+  ["V06", [
+    ["json/src/string_eq.rt", "Seen::Once(value) => value", "Seen::Once(value) => None"]
+  ]],
+  ["V07", [
+    ["json/src/string_eq.rt", "if ready && depth == 1", "if ready && depth <= 2"]
+  ]],
+  ["V08", [
+    ["json/src/string_eq.rt", "if matches(raw, key)", "if scan::same(raw, key)"]
+  ]],
+  ["V09", [
+    ["json/src/string_eq.rt", "ready = mark(kind, b',');", "ready = mark(kind, b':');"]
+  ]],
+  ["V10", [
+    ["json/src/string_eq.rt", "if !mark(root.kind, b'{')", "if !mark(root.kind, b'[')"]
+  ]],
+  ["V11", [
+    ["json/src/string_eq.rt", "scan::same(decoded.as_bytes(), expected)", "scan::same(raw, expected)"]
+  ]],
+  ["V12", [
+    ["json/src/string_eq.rt", "check(raw, expected.as_bytes())", "check(raw, key.as_bytes())"]
+  ]],
+  ["V13", [
+    ["json/src/string_eq.rt", "Some(scan::same(decoded.as_bytes(), expected))", "Some(!scan::same(decoded.as_bytes(), expected))"],
+    ["json/specs/StringEq.antt", "Some (same decoded expected)", "Some (not (same decoded expected))"]
+  ]]
+]
