@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Fixed POST echo demo. No URL or payload arguments.
+//! The verdict assumes tls::ffi::https_exchange.
+
+#![targets("x86_64-linux")]
+
+
+
+// Adapted from demo/get/src/main.rt.
+#[total]
+fn failure(count: i64) -> u8
+    requires {
+        (pos 0 -ℤ pos 14 ≤ℤ count)
+        × (count <ℤ pos 0)
+    }
+    ensures {
+        (pos 0 -ℤ count ≡ pos result)
+        × (1 ≤ result)
+        × (result ≤ 14)
+    }
+{
+    (0i64 - count) as u8
+}
+
+#[never_panics]
+fn run() -> (u8, &'static str)
+    ensures { result.0 ≤ 71 }
+{
+    let mut args = std::env::args();
+    let _program = args.next_bytes();
+    if args.next_bytes().is_some() {
+        return (64, "");
+    }
+
+    let Some(u) = url::parse(demo::post::endpoint()) else {
+        return (65, "");
+    };
+    let Some(wire) = demo::post::echo_post(&u) else {
+        return (66, "");
+    };
+
+    let mut buffer = Vec::zeroed(1179648);
+    let (count, received) = tls::fetch(
+        &u,
+        wire.as_slice(),
+        buffer.as_mut_slice(),
+    );
+
+    // Only the successful transport path reports authenticated closure.
+    let Some(bytes) = received else {
+        return (failure(count), "");
+    };
+    demo::post::plan(bytes)
+}
+
+#[unconfined]
+#[never_panics]
+fn main() -> u8 {
+    let (status, line) = run();
+    if status != 0 {
+        return status;
+    }
+
+    if std::io::write_all(1, line.as_bytes()).is_err() {
+        return 70;
+    }
+    0
+}

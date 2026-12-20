@@ -1,8 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- Executable policy for the GitHub GET demo.
+-- GitHub GET policy and registration of both demo policies.
 
 pub mod Safety
+pub mod Post
+pub mod PostSafety
 
 from Rattle.url.specs use Parts
 from Rattle.request.specs use Header, build

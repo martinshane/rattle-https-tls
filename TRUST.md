@@ -436,7 +436,7 @@ The following are separate forms of evidence.
 | `//tls:tls` | Conditional adapter library proof | Passed (`bazel build`, rc 0) |
 | `//tls:tls_test` | Offline adapter and C argument tests | Passed |
 | `//tls/check:probe` | Conditional consumer verdict and linking | Passed; verdict conditional on one axiom |
-| `scripts/check-tls-axioms.sh` | Exact inventory and negative allowlist checks | Passed (3 inventories, both negative checks) |
+| `scripts/check-tls-axioms.sh` | Exact inventory and negative allowlist checks | Passed (5 inventories: probe, 2 TLS test harnesses, GET demo, POST demo; both negative checks) |
 | `tests/tls-loopback.py` | Isolated C transport, SNI, closure and capacity behavior | 6/6 PASS |
 | `tests/tls-network.sh` | Real linked consumer and public certificate fixtures | 5/5 PASS at 2026-12-19 17:52 UTC |
 

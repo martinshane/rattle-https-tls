@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Offline fixtures for the fixed POST exchange.
+
+use crate::post::{endpoint, echo_post, plan};
+
+fn request_case(url_bytes: &[u8], expected: &[u8]) {
+    let text = endpoint();
+    assert!(text.as_bytes() == url_bytes);
+    let u = url::parse(text).unwrap();
+    let wire = echo_post(&u).unwrap();
+    assert!(wire.len() == 147);
+    assert!(wire.as_slice() == expected);
+}
+
+#[test]
+fn request_bytes() {
+    request_case(
+        b"https://postman-echo.com/post",
+        b"POST /post HTTP/1.1\r\nHost: postman-echo.com\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: 9\r\nContent-Type: text/plain\r\n\r\nrattle-ok",
+    );
+}
+
+fn check(wire: &[u8], want: u8, text: &[u8]) {
+    let (rc, line) = plan(wire);
+    assert!(rc == want);
+    assert!(line.as_bytes() == text);
+}
+
+#[test]
+fn accepted_echoes() {
+    // Observed 286-byte body, reconstructed head. No captured cookies.
+    check(b"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 286\r\nConnection: close\r\n\r\n{\"args\":{},\"data\":\"rattle-ok\",\"files\":{},\"form\":{},\"headers\":{\"host\":\"postman-echo.com\",\"accept-encoding\":\"gzip, br\",\"content-type\":\"text/plain\",\"accept\":\"*/*\",\"user-agent\":\"curl/8.5.0\",\"x-forwarded-proto\":\"https\",\"content-length\":\"9\"},\"json\":null,\"url\":\"https://postman-echo.com/post\"}", 0, b"echo=rattle-ok\n");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"d\\u0061ta\":\"rattle\\u002Dok\"}", 0, b"echo=rattle-ok\n");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"x\":[{\"data\":\"other\"}],\"data\":\"rattle-ok\"}", 0, b"echo=rattle-ok\n");
+    check(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n11\r\n{\"data\":\"rattle\\u\r\n8\r\n002dok\"}\r\n0\r\n\r\n", 0, b"echo=rattle-ok\n");
+    check(b"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nContent-Length: 20\r\n\r\n{\"data\":\"rattle-ok\"}", 0, b"echo=rattle-ok\n");
+}
+
+#[test]
+fn framing_errors() {
+    check(b"HTTP/1.1 200 OK\r\nContent-Length: 21\r\n\r\n{\"data\":\"rattle-ok\"}", 67, b"");
+    check(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"data\":\"rattle-ok\"}!", 67, b"");
+    check(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n11\r\n{\"data\":\"rattle\\u\r\n8\r\n002dok\"}\r\n0\r\n", 67, b"");
+    check(b"HTTP/1.1 404 Missing\r\nContent-Length: 1\r\n\r\n", 67, b"");
+    check(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 67, b"");
+}
+
+#[test]
+fn status_errors() {
+    check(b"HTTP/1.1 201 Created\r\nContent-Length: 20\r\n\r\n{\"data\":\"rattle-ok\"}", 68, b"");
+    check(b"HTTP/1.1 404 Missing\r\n\r\nno", 68, b"");
+    check(b"HTTP/1.1 204 No Content\r\n\r\n", 68, b"");
+    check(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: https://example.com/\r\n\r\n{\"data\":\"rattle-ok\"}", 68, b"");
+}
+
+#[test]
+fn field_errors() {
+    check(b"HTTP/1.1 200 OK\r\n\r\n{}", 69, b"");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"data\":\"rattle-ok\",\"dat\\u0061\":false}", 69, b"");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"data\":\"rattle-ok\",\"data\":\"rattle-ok\"}", 69, b"");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"data\":9}", 69, b"");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"x\":{\"data\":\"rattle-ok\"}}", 69, b"");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"data\":\"rattle-ok\"} garbage", 69, b"");
+    check(b"HTTP/1.1 200 OK\r\n\r\n[{\"data\":\"rattle-ok\"}]", 69, b"");
+}
+
+#[test]
+fn different_strings() {
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"data\":\"rattle-ok \"}", 71, b"");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"data\":\"rattle-ok\\u0000\"}", 71, b"");
+    check(b"HTTP/1.1 200 OK\r\n\r\n{\"data\":\"other\",\"x\":{\"data\":\"rattle-ok\"}}", 71, b"");
+}

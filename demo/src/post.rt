@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Offline policy for the fixed postman-echo request and its reply.
+
+use crate::pair;
+use request::Header;
+use std::marker::Model;
+use url::Url;
+
+ghost { use Rattle.demo.specs.Post as model };
+
+#[total]
+pub fn endpoint() -> &'static str
+    ensures { result.now ≡ model.endpoint }
+{
+    "https://postman-echo.com/post"
+}
+
+#[total]
+fn headers() -> [Header<'static>; 1]
+    ensures { result ≡ model.headers }
+{
+    [pair(b"Content-Type", b"text/plain")]
+}
+
+#[total]
+pub fn echo_post(u: &Url<'_>) -> Option<Vec<u8>>
+    ensures { result ≡ model.echo_post u.now }
+{
+    let fields = headers();
+    request::post(u, &fields, b"rattle-ok")
+}
+
+#[derive(Clone, Copy)]
+pub enum Outcome {
+    Framing,
+    Status,
+    Field,
+    Mismatch,
+    Echo,
+}
+
+impl Model for Outcome {
+    ghost Value = { model.Outcome };
+    ghost Framing = { model.Framing };
+    ghost Status = { model.Status };
+    ghost Field = { model.Field };
+    ghost Mismatch = { model.Mismatch };
+    ghost Echo = { model.Echo };
+}
+
+#[total]
+fn ok(status: u16) -> bool
+    ensures { result ≡ model.ok status }
+{
+    status == 200
+}
+
+#[total]
+fn classify(value: Option<bool>) -> Outcome
+    ensures { result ≡ model.classify value }
+{
+    match value {
+        None => Outcome::Field,
+        Some(b) => {
+            if b {
+                Outcome::Echo
+            } else {
+                Outcome::Mismatch
+            }
+        }
+    }
+}
+
+#[total]
+fn field(body: &[u8]) -> Outcome
+    ensures { result ≡ model.field body.now }
+{
+    classify(json::lookup_string_eq(body, "data", "rattle-ok"))
+}
+
+/// The caller supplies all application bytes through authenticated closure.
+#[total]
+pub fn interpret(wire: &[u8]) -> Outcome
+    ensures { result ≡ model.interpret wire.now }
+{
+    let Some(reply) = response::parse_closed(wire) else {
+        return Outcome::Framing;
+    };
+    if !ok(reply.head.status) {
+        return Outcome::Status;
+    }
+    field(reply.body.as_ref())
+}
+
+#[total]
+fn code(outcome: Outcome) -> u8
+    ensures exact { result ≡ model.code outcome }
+    ensures bound { result ≤ 71 }
+{
+    match outcome {
+        Outcome::Framing => 67,
+        Outcome::Status => 68,
+        Outcome::Field => 69,
+        Outcome::Mismatch => 71,
+        Outcome::Echo => 0,
+    }
+}
+
+#[total]
+fn line(outcome: Outcome) -> &'static str
+    ensures { result.now ≡ model.line outcome }
+{
+    match outcome {
+        Outcome::Echo => "echo=rattle-ok\n",
+        _ => "",
+    }
+}
+
+/// Select the entire intended stdout line and exit status.
+#[total]
+pub fn plan(wire: &[u8]) -> (u8, &'static str)
+    ensures status { result.0 ≡ model.code (model.interpret wire.now) }
+    ensures output { result.1.now ≡ model.line (model.interpret wire.now) }
+    ensures bound { result.0 ≤ 71 }
+{
+    let outcome = interpret(wire);
+    (code(outcome), line(outcome))
+}

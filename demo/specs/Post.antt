@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Executable policy for the fixed POST demo.
+
+from Rattle.demo.specs use header
+from Rattle.url.specs use Parts
+from Rattle.request.specs use Header, build
+from Rattle.response.specs use Bytes, Reply, parse
+from Rattle.json.specs.StringEq use lookup_string_eq
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [], cond, true, eqb, ℕ, ◌∷◌
+from text.TextBytes use bytes
+
+abbrev pub endpoint : Bytes
+endpoint = bytes "https://postman-echo.com/post"
+
+abbrev pub headers : List Header
+headers = [ header (bytes "Content-Type") (bytes "text/plain") ]
+
+abbrev pub echo_post : Parts → Option Bytes
+echo_post u = build true u headers (bytes "rattle-ok")
+
+pub data Outcome : Type 0 where
+  Framing : Outcome
+  Status : Outcome
+  Field : Outcome
+  Mismatch : Outcome
+  Echo : Outcome
+
+abbrev pub ok : ℕ → Bool
+ok n = eqb n 200
+
+abbrev pub classify : Option Bool → Outcome
+classify None = Field
+classify (Some b) = cond b Echo Mismatch
+
+abbrev pub field : Bytes → Outcome
+field body = classify (lookup_string_eq body (bytes "data") (bytes "rattle-ok"))
+
+abbrev pub assess : Option Reply → Outcome
+assess None = Framing
+assess (Some r) = cond (ok r.head.status) (field r.body) Status
+
+abbrev pub interpret : Bytes → Outcome
+interpret wire = assess (parse true wire)
+
+abbrev pub code : Outcome → ℕ
+code Framing = 67
+code Status = 68
+code Field = 69
+code Mismatch = 71
+code Echo = 0
+
+abbrev pub line : Outcome → Bytes
+line Framing = []
+line Status = []
+line Field = []
+line Mismatch = []
+line Echo = bytes "echo=rattle-ok\n"

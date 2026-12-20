@@ -3,7 +3,7 @@
 **HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
 The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
 
-> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, and so are a bounded tokenizer that splits a whole JSON text into exact source ranges and a bounded document recognizer (`json::parse`) that checks arrays and objects are well formed, with a separate proof that everything it accepts fits an independent grammar for whole documents. Looking up one Boolean member of a root object (`json::lookup_bool`) and checking that one string member equals an expected value (`json::lookup_string_eq`) are proven against both executable specifications and independent meanings defined on that grammar. A GitHub GET demo program (`//demo/get:get`) now works end to end: it fetched two real pull requests over HTTPS and printed `merged=true` and `merged=false`; its verdict is conditional on the same one TLS axiom. The POST demo is not done yet. Rattle itself is an unaudited research preview.
+> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, and so are a bounded tokenizer that splits a whole JSON text into exact source ranges and a bounded document recognizer (`json::parse`) that checks arrays and objects are well formed, with a separate proof that everything it accepts fits an independent grammar for whole documents. Looking up one Boolean member of a root object (`json::lookup_bool`) and checking that one string member equals an expected value (`json::lookup_string_eq`) are proven against both executable specifications and independent meanings defined on that grammar. A GitHub GET demo program (`//demo/get:get`) now works end to end: it fetched two real pull requests over HTTPS and printed `merged=true` and `merged=false`; its verdict is conditional on the same one TLS axiom. A POST demo program (`//demo/post:post`) also works end to end: it sent `rattle-ok` to `https://postman-echo.com/post` and printed `echo=rattle-ok` after checking the echoed `data` string; same single axiom. Rattle itself is an unaudited research preview.
 
 ## Why this exists
 
@@ -665,6 +665,64 @@ result with the matched `Some` value, then show an accepted
 status-200 reply selects the lookup. No contract was weakened. Codex's
 predicted location for M12 matched the run.
 
+### `demo`: postman-echo POST demo (conditional verdict, run live)
+
+`bazel-bin/demo/post/post` takes no arguments (any argument exits 64
+with no output). It sends one fixed 147-byte request,
+`POST /post` to `postman-echo.com` with `Content-Type: text/plain` and
+the 9-byte body `rattle-ok`, through `tls::fetch`, parses the reply
+with `response::parse_closed`, and checks with
+`json::lookup_string_eq` that the root object has exactly one member
+`data` whose decoded string equals `rattle-ok`. It prints
+`echo=rattle-ok` plus a newline and exits 0, or prints nothing and
+exits 67 (framing rejected), 68 (status other than 200), 69 (no unique
+string `data`), 71 (a unique `data` string with different decoded
+bytes) or 1–14 (transport error). No byte from the response is copied
+to stdout.
+
+What the compiler checked (`//demo:demo`, FFI-free):
+
+- **Exact plan.** `demo::post::plan(wire)` returns exactly the exit
+  code and stdout bytes that [`demo/specs/Post.antt`](demo/specs/Post.antt)
+  gives; `echo_post` returns exactly the request builder's bytes for
+  the fixed header and body.
+- **Independent safety** ([`demo/specs/PostSafety.antt`](demo/specs/PostSafety.antt)):
+  for every input, exit 0 with the success line only when there is an
+  accepted complete response (with the response parser's safety
+  theorem), status exactly 200 and a unique root string `data` equal
+  to `rattle-ok` under the JSON lookup's independent meaning; exit 71
+  only with a decoded inequality witness; otherwise 67/68/69 with
+  empty output.
+- **The executable** `//demo/post:post` proves no panics and an
+  exit-code bound for `run`; its verdict is byte-identical to the
+  binary and names exactly one axiom, `tls::ffi::https_exchange`,
+  byte-identical to [`tls/expected.verdict.axioms`](tls/expected.verdict.axioms)
+  (now five inventories checked by `scripts/check-tls-axioms.sh`).
+- **Tests and mutations.** The demo test target now has 13 test
+  functions, all passed (the POST part: the exact request bytes and 24
+  canned responses: 5 successes, 5 framing, 4 status, 7 field and 3
+  different-string failures, checked separately by
+  `tests/fixtures/demo.py`). Fifteen deliberate changes (Q01–Q15,
+  [MUTATIONS.md](MUTATIONS.md)) were each rejected, and M01–M12 were
+  rerun and rejected again. Q15 changes the code and its executable
+  specification together to accept any unique string: with
+  `PostSafety.antt` removed it **compiled and proved** (control run);
+  with it present it is rejected at `PostSafety.antt:51:15`, the
+  location Codex predicted.
+
+What was only run (no proof covers TLS, the C code, postman-echo or
+the network): on 2026-12-20 at 00:17 UTC (2026-12-19 16:17 PT),
+`tests/post-network.sh` on the build machine printed
+`PASS: post-network 1 case`: exit 0 and exactly the 15 bytes
+`echo=rattle-ok\n`. The binary's SHA-256 was `0da855be…2484`. The GET
+demo's live test was rerun in the same session and passed both cases
+again. Four bad-argument runs of the POST binary exited 64 with empty
+output. postman-echo is a third-party service and can change.
+
+How it was written: Codex wrote all the POST files and the edit script
+in one round, and its files compiled, proved and passed their tests on
+the first compiler run with no edits.
+
 ### `ffi_smoke`: C call with a named axiom (toolchain check, not TLS)
 
 Before any TLS code, `ffi_smoke/` checks the foreign-code path the TLS
@@ -735,7 +793,7 @@ and proof builds above check the implementation.
    strings with short and `\uXXXX` escapes, a bounded tokenizer, array/object
    structure, Boolean root-member lookup and string-member equality done; grammar completeness not proven)*
 5. Demonstrate a public API request and automate independent proof checks.
-   *(GET demo done: live GitHub run recorded above; POST demo not done.)*
+   *(GET and POST demos done: live runs recorded above.)*
    *(CI started: [GitHub Actions](.github/workflows/check.yml) rechecks the
    FFI-free crates from source with the public toolchain image on a free
    runner; the URL-only run took 14.5 minutes and URL plus request took

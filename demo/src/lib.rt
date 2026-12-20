@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Offline policy for the two GitHub pull request queries.
+//! Offline policies for GitHub GET and postman-echo POST.
 
 #![targets("x86_64-linux")]
 
@@ -165,3 +165,8 @@ pub fn plan(wire: &[u8]) -> (u8, &'static str)
     let outcome = interpret(wire);
     (code(outcome), line(outcome))
 }
+
+pub mod post;
+
+#[cfg(test)]
+mod post_tests;

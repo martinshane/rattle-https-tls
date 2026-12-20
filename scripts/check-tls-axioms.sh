@@ -8,6 +8,7 @@ bad=$(bazel query --output=label '
   let bins = set(
     //tls/check:probe
     //demo/get:get
+    //demo/post:post
     //tls:tls_test_harness
     //tls:tls_test_io_harness
   ) in $bins except attr("axioms", "^\[tls::ffi::https_exchange\]$", $bins)
@@ -21,7 +22,7 @@ expected=tls/expected.verdict.axioms
 test -s "$expected"
 test "$(grep -c '^axiom ' "$expected")" = 1
 grep -Fxq 'axiom tls::ffi::https_exchange, of the symbol `https_exchange`' "$expected"
-for stem in tls/check/probe tls/tls_test_harness tls/tls_test_io_harness demo/get/get; do
+for stem in tls/check/probe tls/tls_test_harness tls/tls_test_io_harness demo/get/get demo/post/post; do
     file="bazel-bin/$stem.verdict.axioms"
     if [[ ! -s "$file" ]]; then
         printf 'Missing or empty verdict file %s\n' "$file" >&2

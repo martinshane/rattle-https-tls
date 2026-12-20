@@ -757,3 +757,49 @@ change and rejected again: 98 JSON mutations in total.
 The reverse direction of the semantic theorem is relative to the
 accepted document and string decoder. Decoder soundness supplies the
 independent `StringGrammar.Content` witness.
+
+## POST echo demo
+
+The FFI-free `//demo:demo` library constructs a fixed POST request and
+interprets a complete HTTP response. Successful output requires a final
+HTTP 200 response and exactly one decoded root string member named
+`data`, equal to `rattle-ok`.
+
+`demo/specs/PostSafety.antt` relates the output plan to the independent
+HTTP response safety theorem and JSON string lookup meaning. An unequal
+string selects exit 71 with empty output. An unsuccessful lookup selects
+exit 69 with empty output.
+
+Mutation definitions live in `tests/mutations/demo-post.json`.
+
+| ID | Change | Expected rejection | Result |
+|---|---|---|---|
+| Q01 | Change the fixed destination path | `post-endpoint` returns, post.rt:16 | Rejected |
+| Q02 | Change the generated caller Content-Type | `post-headers` returns, post.rt:23 | Rejected |
+| Q03 | Change a payload byte | `post-echo_post` returns, post.rt:31 | Rejected |
+| Q04 | Construct a GET instead of a POST | `post-echo_post` returns, post.rt:31 | Rejected |
+| Q05 | Accept status 201 instead of 200 | `post-ok` returns, post.rt:56 | Rejected |
+| Q06 | Reverse the decoded equality result | `post-classify` returns, post.rt:66–72 | Rejected |
+| Q07 | Classify an absent or invalid field as a mismatch | `post-classify` returns, post.rt:64–72 | Rejected |
+| Q08 | Look up `json` instead of `data` | `post-field` returns, post.rt:79 | Rejected |
+| Q09 | Compare against the wrong expected value | `post-field` returns, post.rt:79 | Rejected |
+| Q10 | Report malformed framing as a status error | `post-interpret` returns-else-parse_closed, post.rt:88 | Rejected |
+| Q11 | Report a non-200 response as malformed framing | `post-interpret` returns-then-not-ok, post.rt:91 | Rejected |
+| Q12 | Return success for an invalid field | `post-code` returns-clause-exact, post.rt:104–107 | Rejected |
+| Q13 | Collapse a different decoded string into field failure | `post-code` returns-clause-exact, post.rt:105–107 | Rejected |
+| Q14 | Remove the final LF from successful output | `post-line` returns, post.rt:115–117 | Rejected |
+| Q15 | Coordinated implementation and executable-spec acceptance of any unique string | Independent `field_safe`, PostSafety.antt:51:15 | Rejected |
+
+Q15 was rejected exactly at `PostSafety.antt:51:15`: "expected type
+`code (classify (Some false)) ≡ 71`, but this has type
+`code (classify (Some false)) ≡ code (classify (Some false))`". The
+control removed only `PostSafety.antt` and its registration in an
+isolated copy; with Q15 applied that library **built and proved**
+(rc 0), so the independent theorem is what catches it. Q01–Q14 were each
+rejected at the named function's goals. M01–M12 were rerun after this
+change and rejected again (M05/M07 now at `demo/proofs/Lib.antt:34`/`42`,
+M12 at `Safety.antt:43:48`). The baseline was restored and rebuilt (rc 0).
+
+The manual network test checks actual process exit and exact stdout
+bytes. TLS authentication, authenticated closure, descriptor IO and the
+linked executable remain within the documented runtime trust boundary.

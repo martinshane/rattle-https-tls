@@ -1,0 +1,48 @@
+[
+  ["Q01", [
+    ["demo/src/post.rt", "\"https://postman-echo.com/post\"", "\"https://postman-echo.com/get\""]
+  ]],
+  ["Q02", [
+    ["demo/src/post.rt", "b\"text/plain\"", "b\"application/json\""]
+  ]],
+  ["Q03", [
+    ["demo/src/post.rt", "request::post(u, &fields, b\"rattle-ok\")", "request::post(u, &fields, b\"rattle-no\")"]
+  ]],
+  ["Q04", [
+    ["demo/src/post.rt", "request::post(u, &fields, b\"rattle-ok\")", "request::get(u, &fields)"]
+  ]],
+  ["Q05", [
+    ["demo/src/post.rt", "status == 200", "status == 201"]
+  ]],
+  ["Q06", [
+    ["demo/src/post.rt", "if b {", "if !b {"]
+  ]],
+  ["Q07", [
+    ["demo/src/post.rt", "None => Outcome::Field", "None => Outcome::Mismatch"]
+  ]],
+  ["Q08", [
+    ["demo/src/post.rt", "lookup_string_eq(body, \"data\", \"rattle-ok\")", "lookup_string_eq(body, \"json\", \"rattle-ok\")"]
+  ]],
+  ["Q09", [
+    ["demo/src/post.rt", "lookup_string_eq(body, \"data\", \"rattle-ok\")", "lookup_string_eq(body, \"data\", \"rattle-no\")"]
+  ]],
+  ["Q10", [
+    ["demo/src/post.rt", "return Outcome::Framing;", "return Outcome::Status;"]
+  ]],
+  ["Q11", [
+    ["demo/src/post.rt", "return Outcome::Status;", "return Outcome::Framing;"]
+  ]],
+  ["Q12", [
+    ["demo/src/post.rt", "Outcome::Field => 69", "Outcome::Field => 0"]
+  ]],
+  ["Q13", [
+    ["demo/src/post.rt", "Outcome::Mismatch => 71", "Outcome::Mismatch => 69"]
+  ]],
+  ["Q14", [
+    ["demo/src/post.rt", "\"echo=rattle-ok\\n\"", "\"echo=rattle-ok\""]
+  ]],
+  ["Q15", [
+    ["demo/src/post.rt", "Some(b) => {\n            if b {\n                Outcome::Echo\n            } else {\n                Outcome::Mismatch\n            }\n        }", "Some(_) => Outcome::Echo,"],
+    ["demo/specs/Post.antt", "classify (Some b) = cond b Echo Mismatch", "classify (Some _) = Echo"]
+  ]]
+]

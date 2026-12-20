@@ -1,0 +1,94 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A line may be published only for a unique root echo. A mismatch
+-- has a decoded inequality witness and leaves stdout empty.
+
+from Rattle.demo.specs.Post use
+    Outcome, Status, ok, classify, assess, interpret, code, line
+from Rattle.response.specs use Bytes, Reply, parse
+from Rattle.response.specs.Safety use Safe, parse_safe
+from Rattle.json.specs.StringEq use lookup_string_eq
+from Rattle.json.specs.StringEqSound use UniqueString, lookup_out
+from RattleGenerated.Prelude use
+    Bool, Option, Some, None, [], cond, true, false, refl, ℕ, ◌≡◌, ◌≢◌
+from native.Bool use eqb-eq-true_iff, eqb-eq-false_iff
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use subst, sym
+from text.TextBytes use bytes
+
+abbrev pub EchoPolicy : Bytes → ℕ → Bytes → Type 0
+EchoPolicy body rc out =
+    (UniqueString body (bytes "data") (bytes "rattle-ok") true
+     × (rc ≡ 0) × (out ≡ bytes "echo=rattle-ok\n"))
+    ⊎ ((UniqueString body (bytes "data") (bytes "rattle-ok") false
+        × (rc ≡ 71) × (out ≡ []))
+       ⊎ ((lookup_string_eq body (bytes "data") (bytes "rattle-ok") ≡ None)
+          × (rc ≡ 69) × (out ≡ [])))
+
+abbrev pub Policy : Bytes → ℕ → Bytes → Type 0
+Policy wire rc out =
+    ((parse true wire ≡ None) × (rc ≡ 67) × (out ≡ []))
+    ⊎ ((r : Reply)
+       × (parse true wire ≡ Some r)
+       × Safe true wire r
+       × (((r.head.status ≢ 200) × (rc ≡ 68) × (out ≡ []))
+          ⊎ ((r.head.status ≡ 200) × EchoPolicy r.body rc out)))
+
+abbrev Meets : Bytes → Outcome → Type 0
+Meets wire decision = Policy wire (code decision) (line decision)
+
+status_exact :
+    (n : ℕ) → ok n ≡ true → n ≡ 200
+status_exact n hit = (eqb-eq-true_iff n 200).0 hit
+
+field_safe :
+    (body : Bytes) (choice : Option Bool)
+    → lookup_string_eq body (bytes "data") (bytes "rattle-ok") ≡ choice
+    → EchoPolicy body (code (classify choice)) (line (classify choice))
+field_safe body None hit = inr (inr (hit, refl, refl))
+field_safe body (Some false) hit =
+    inr (inl (lookup_out body (bytes "data") (bytes "rattle-ok") false hit,
+              refl, refl))
+field_safe body (Some true) hit =
+    inl (lookup_out body (bytes "data") (bytes "rattle-ok") true hit,
+         refl, refl)
+
+status_safe :
+    (wire : Bytes) (r : Reply) (accepted : Bool)
+    → parse true wire ≡ Some r
+    → ok r.head.status ≡ accepted
+    → Meets wire
+        (cond accepted
+          (classify (lookup_string_eq r.body (bytes "data") (bytes "rattle-ok")))
+          Status)
+status_safe wire r false parsed hit =
+    inr (r, parsed, parse_safe true wire r parsed,
+         inl ((eqb-eq-false_iff r.head.status 200).0 hit, refl, refl))
+status_safe wire r true parsed hit =
+    inr (r, parsed, parse_safe true wire r parsed,
+         inr (status_exact r.head.status hit,
+              field_safe r.body
+                (lookup_string_eq r.body (bytes "data") (bytes "rattle-ok")) refl))
+
+assess_safe :
+    (wire : Bytes) (candidate : Option Reply)
+    → parse true wire ≡ candidate
+    → Meets wire (assess candidate)
+assess_safe _ None parsed = inl (parsed, refl, refl)
+assess_safe wire (Some r) parsed =
+    status_safe wire r (ok r.head.status) parsed refl
+
+pub plan_safe :
+    (wire : Bytes)
+    → Policy wire (code (interpret wire)) (line (interpret wire))
+plan_safe wire = assess_safe wire (parse true wire) refl
+
+pub result_safe :
+    (wire : Bytes) (rc : ℕ) (out : Bytes)
+    → rc ≡ code (interpret wire)
+    → out ≡ line (interpret wire)
+    → Policy wire rc out
+result_safe wire rc out status output =
+    subst (Policy wire rc) (sym output)
+      (subst (λ n. Policy wire n (line (interpret wire))) (sym status)
+        (plan_safe wire))
