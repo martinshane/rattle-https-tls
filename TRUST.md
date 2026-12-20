@@ -5,9 +5,10 @@ foreign assumptions.
 
 ## Current status
 
-The URL parser, request builder and HTTP response head/framing parser
-are FFI-free. Their library proofs have passed on upstream `3237c149`.
-Chunked body decoding was added to the response parser on the same day.
+The URL, request, response (including chunked decoding), JSON and
+demo policy libraries are FFI-free. Their MIR proofs have passed on
+upstream `3237c149`. The GET and POST executables also link the TLS
+transport and have conditional verdicts.
 
 The FFI smoke test exercises the external-module C linking path.
 On 2026-12-19 it compiled, linked and ran on x86-64 (upstream
@@ -18,17 +19,17 @@ exactly one axiom, `ffi_smoke::ffi::smoke_exchange`. Removing the
 `axioms` attribute, or naming a different function, makes the build
 fail (`scripts/check-axiom-rejection.sh`).
 
-The TLS transport has a separate foreign declaration, C implementation,
-consumer and expected inventory. On 2026-12-19 (same revision and
-flags) the adapter and consumer proofs passed, the consumer's verdict
-named exactly one axiom, `tls::ffi::https_exchange`, byte-identical to
-`tls/expected.verdict.axioms`, and the runtime checks below passed.
+On 2026-12-19 the TLS adapter and probe passed their conditional
+proof checks with the same revision and flags. The probe, both TLS
+test harnesses and both demos each emitted an inventory byte-identical
+to `tls/expected.verdict.axioms`. The dated runs below record the
+separate runtime evidence.
 
 ## Upstream baseline
 
 - Rattle revision `3237c1496bb7566637d2bacf51c67d8c984d4e56`
 - Bazel `9.3.1`
-- Rust `nightly/2026-08-15` for foreign linking
+- Rust `nightly/2026-08-15` for prover targets and foreign linking
 - Compiler SHA-256
   `f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0`
 
@@ -42,11 +43,10 @@ The external toolchain archives and their hashes are specified in
 | `ffi_smoke::ffi::smoke_exchange` | `smoke_exchange` | `ffi_smoke/smoke.c` | Exercise the C ABI and bounded output adapter |
 | `tls::ffi::https_exchange` | `https_exchange` | `tls/c/https_exchange.c` | Resolve, connect, authenticate, exchange application bytes and check TLS closure |
 
-These are separate dependency graphs. The TLS consumer and its test
-harnesses must contain exactly the TLS axiom. The smoke consumer and
-its test harnesses must contain exactly the smoke axiom.
-
-The production demo must have no dependency on the smoke library.
+The probe, two TLS test harnesses and GET and POST demos must each
+list only `tls::ffi::https_exchange`. Neither demo depends on the smoke
+library. The smoke consumer and its two test harnesses must each list
+only `ffi_smoke::ffi::smoke_exchange`.
 
 ## Meaning of a conditional verdict
 
@@ -374,8 +374,9 @@ reciprocal closure are failures. This strict policy can reject
 otherwise usable HTTP responses from servers that close TCP without
 completing TLS shutdown.
 
-The Rattle consumer calls `response::parse_closed` only on the
-successful branch of `tls::fetch`.
+The probe and both demos use `response::parse_closed` only after
+`tls::fetch` returns a response prefix. They rely on the C implementation
+for the meaning of a successful status, including authenticated closure.
 
 The HTTP parser accepts the restricted chunked profile as well as
 fixed-length and authenticated-close-delimited responses.
@@ -435,10 +436,18 @@ The following are separate forms of evidence.
 |---|---|---|
 | `//tls:tls` | Conditional adapter library proof | Passed (`bazel build`, rc 0) |
 | `//tls:tls_test` | Offline adapter and C argument tests | Passed |
-| `//tls/check:probe` | Conditional consumer verdict and linking | Passed; verdict conditional on one axiom |
+| `//tls/check:probe` | Conditional consumer verdict and linking | Passed with the one TLS axiom |
+| `//demo/get:get` | Same conditional verdict inventory, `tests/demo-network.sh` | 2/2 passed at 2026-12-19 23:10 UTC, exit 0 with `merged=true\n` and `merged=false\n` respectively for awesome-rattle#8 and anthropics/rattle#14. Both passed again during the POST session. |
+| `//demo/post:post` | Same conditional verdict inventory, `tests/post-network.sh` | 1/1 passed at 2026-12-20 00:17:20 UTC, exit 0 with exactly `echo=rattle-ok\n` (15 bytes). |
 | `scripts/check-tls-axioms.sh` | Exact inventory and negative allowlist checks | Passed (5 inventories: probe, 2 TLS test harnesses, GET demo, POST demo; both negative checks) |
 | `tests/tls-loopback.py` | Isolated C transport, SNI, closure and capacity behavior | 6/6 PASS |
 | `tests/tls-network.sh` | Real linked consumer and public certificate fixtures | 5/5 PASS at 2026-12-19 17:52 UTC |
+
+The demo scripts compare stdout byte for byte. The GET run used a
+binary with SHA-256 `3f46c433…6b7e` (abbreviated). The POST binary had
+SHA-256 `0da855be1f33376ce86f0962b27f60363f0a171d533c27d574d4634891a32484`.
+The allowlist rejection checks use temporary copies of the probe and
+smoke consumer. No demo source is changed by those checks.
 
 The loopback test generates a private test CA and temporary server
 certificates. It builds an isolated copy of the wrapper against the
@@ -487,8 +496,9 @@ entries: one RSA, two P-384 EC; `anchors.h` SHA-256
 The rebuilt consumer (SHA-256
 `37a1c11d7f69edba10c8481c93e21b0032d1579612fcfe0e6a5871358835054b`)
 gave the same five PASS lines at 2026-12-19 19:48 UTC, the loopback
-test passed 6/6 and all three axiom inventories were unchanged. The
-same consumer then fetched
+test passed 6/6 and the three TLS inventories checked at that time
+(the probe and both test harnesses) were unchanged. The same probe
+then fetched
 `https://api.github.com/repos/mikamika06/awesome-rattle/pulls/8` and
 `https://api.github.com/repos/anthropics/rattle/pulls/14` with exit 68:
 the TLS exchange, certificate chain and response framing were accepted,

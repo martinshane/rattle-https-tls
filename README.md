@@ -1,825 +1,625 @@
 # Rattle HTTPS & TLS
 
-**HTTPS and TLS for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified programming language.**
-The goal is to make HTTPS requests from Rattle programs, with formally verified HTTP/1.1 and JSON parsing and TLS handled by [BearSSL](https://bearssl.org/).
+An HTTPS client library for [Rattle](https://github.com/anthropics/rattle), with HTTP/1.1 and JSON processing written in Rattle and TLS handled by [BearSSL](https://bearssl.org/).
+It supports bounded GET and POST requests, including responses with chunked bodies.
+Two working demos read the merge status of public GitHub pull requests and check a POST response from an echo service.
 
-> **Status: early work in progress.** The URL parser, the GET/POST request builder and the HTTP/1.1 response parser (including chunked bodies) are proven, and a BearSSL-based TLS transport works in a test program whose verdict is conditional on one named foreign axiom (see [What is proven so far](#what-is-proven-so-far)). It has fetched `https://badssl.com/` and correctly refused expired, wrong-host, self-signed and untrusted-root certificates. The JSON parser is partly done: `null`, `true`, `false`, numbers and strings (short escapes like `\n`, and `\uXXXX` escapes including surrogate pairs) are proven, and so are a bounded tokenizer that splits a whole JSON text into exact source ranges and a bounded document recognizer (`json::parse`) that checks arrays and objects are well formed, with a separate proof that everything it accepts fits an independent grammar for whole documents. Looking up one Boolean member of a root object (`json::lookup_bool`) and checking that one string member equals an expected value (`json::lookup_string_eq`) are proven against both executable specifications and independent meanings defined on that grammar. A GitHub GET demo program (`//demo/get:get`) now works end to end: it fetched two real pull requests over HTTPS and printed `merged=true` and `merged=false`; its verdict is conditional on the same one TLS axiom. A POST demo program (`//demo/post:post`) also works end to end: it sent `rattle-ok` to `https://postman-echo.com/post` and printed `echo=rattle-ok` after checking the echoed `data` string; same single axiom. Rattle itself is an unaudited research preview.
+**Verification status.** The FFI-free URL, request, response, JSON and demo policy libraries have passed their Rattle proofs, including separately stated safety and grammar theorems. The linked HTTPS programs have conditional verdicts with one named foreign axiom, `tls::ffi::https_exchange`. TLS, certificate validation, socket I/O and actual network behavior have been tested at runtime.
 
-## Why this exists
+**Trust boundary.** The HTTPS programs rely on the C wrapper, BearSSL 0.6, three selected trust anchors, libc, the operating system, the backend and linker, and the Rattle toolchain itself. Rattle is an unaudited research preview. See [TRUST.md](TRUST.md) before relying on these results.
 
-Rattle's standard library provides TCP and DNS but lacks built-in support for TLS, HTTP and JSON. This project aims to fill that gap by proving the application-layer parsing contracts in Rattle and explicitly documenting the trusted transport layer.
+## What you can build
 
-## Use cases
+The library provides building blocks for applications that fit its restricted protocol profile.
 
-What this is meant to make possible in Rattle:
+- Fetch a public JSON API response and read a Boolean member of its root object.
+- Check that a service returned an expected string, including strings written with JSON escapes.
+- Send a small webhook, alert or caller-serialized JSON request to a compatible endpoint.
+- Experiment with non-streaming model API requests where the endpoint, certificate chain, authentication requirements and response size permit.
+- Download a bounded file, or use the HTTP and JSON parsers independently of the network.
+- Study how a verified language can call a foreign library through an explicit, reviewable contract.
 
-- **Call web APIs.** Fetch a bounded JSON response from a compatible HTTPS GET endpoint, such as a public weather or service-status API.
-- **Call AI model APIs.** Send a JSON request by HTTPS POST to a compatible LLM API (such as Anthropic's) and parse a bounded, non-streaming JSON response.
-- **Send webhooks and alerts.** POST a JSON payload to a Slack, Discord or monitoring webhook.
-- **Download small files.** Fetch bounded files over HTTPS. The planned HTTP proofs cover message framing, including Content-Length, chunked decoding and rejection of truncated bodies.
-- **Parse untrusted input offline.** Use the planned HTTP/1.1 and JSON parsers independently of the network layer.
-- **Learn how verified code interacts with foreign libraries.** Explore a Rattle FFI wrapper with explicitly named foreign function axioms.
+The client uses TLS 1.2 and HTTP/1.1, with one synchronous request per connection. It has three trust anchors, a 1 MiB response-body limit and a restricted JSON profile. It provides no JSON encoder, streaming interface, automatic redirects, content decompression or certificate revocation checking.
 
-The current scope assumes caller-supplied serialized JSON. JSON encoding and streaming responses are outside the current milestones.
+## What is proven
 
-## Verification goals and trusted components
+Rattle checks contracts expressed in AnTT against its intermediate representation, **MIR**. The executable specifications describe both successful results and rejection behavior. Separately written theorems establish additional properties that can expose errors shared by the implementation and its executable specification.
 
-| Layer | How it is handled |
+| Layer | Level | Evidence |
+|---|---|---|
+| HTTPS URL parsing | Proven with safety and grammar equivalence theorems | [url/](url/), [Grammar.antt](url/specs/Grammar.antt) |
+| GET and POST request bytes | Proven with an independent head-framing theorem | [request/](request/), [Safety.antt](request/specs/Safety.antt) |
+| HTTP/1.1 response parsing | Proven with independent body-framing and chunk-decoding theorems | [response/](response/), [ChunkGrammar.antt](response/specs/ChunkGrammar.antt) |
+| JSON atoms, strings and Unicode escapes | Proven with independent spelling and decoding relations | [json/specs/](json/specs/) |
+| JSON token offsets and whole documents | Proven with independent grammar soundness theorems | [TapeGrammar.antt](json/specs/TapeGrammar.antt), [DocumentSound.antt](json/specs/DocumentSound.antt) |
+| Boolean lookup and string equality | Proven with independent meanings over accepted document derivations | [LookupSound.antt](json/specs/LookupSound.antt), [StringEqSound.antt](json/specs/StringEqSound.antt) |
+| Demo request and output plans | Proven with independent success and silence properties | [demo/](demo/), [Safety.antt](demo/specs/Safety.antt), [PostSafety.antt](demo/specs/PostSafety.antt) |
+| Rattle TLS adapter, probe and demo executables | Conditional MIR proofs and verdicts | [tls/](tls/), [GET](demo/get/), [POST](demo/post/) |
+| C wrapper, BearSSL, certificate checks and network behavior | Runtime-tested only | [Transport validation](TRUST.md#transport-validation) |
+| Separate C linking smoke test | Conditional verdict with its own smoke axiom | [ffi_smoke/](ffi_smoke/) |
+
+The URL decomposition theorem establishes both soundness and completeness for its stated profile. The JSON grammar theorems establish soundness. Completeness against the independent JSON grammar remains unproved.
+
+A library build alone does not establish an executable-level guarantee. Rattle's backend theorem applies to verified programs without foreign code under its stated assumptions. With foreign code, verification stops at MIR. A false foreign axiom can invalidate every guarantee, including memory safety.
+
+See upstream's [threat model](https://github.com/anthropics/rattle/blob/3237c149/rattle/docs/THREAT_MODEL.md), [known limitations](https://github.com/anthropics/rattle/blob/3237c149/rattle/docs/THREAT_MODEL_DETAILS.md) and [foreign ABI documentation](https://github.com/anthropics/rattle/blob/3237c149/rattle/compiler/backend/abi/ffi/README.md).
+
+## The demos
+
+Both demos use the same sequence of operations.
+
+1. Select the destination and parse its HTTPS URL.
+2. Construct the exact HTTP/1.1 request bytes.
+3. Call `tls::fetch` with a 1,179,648-byte receive buffer.
+4. On transport success, call `response::parse_closed`.
+5. Require a final HTTP status of 200.
+6. Parse the complete JSON document and check the requested root member.
+7. Select a fixed output line or an error code.
+
+The programs never print the complete response, a pull request title, an arbitrary JSON value or an HTTP error body.
+
+### GitHub GET
+
+After [building the foreign programs](#build-and-check-the-foreign-programs), run:
+
+```bash
+bazel-bin/demo/get/get \
+  https://api.github.com/repos/mikamika06/awesome-rattle/pulls/8
+
+bazel-bin/demo/get/get \
+  https://api.github.com/repos/anthropics/rattle/pulls/14
+```
+
+These are the only two URL arguments the GET program accepts. It sends the following caller headers in addition to the request builder's generated fields.
+
+```http
+User-Agent: rattle-https-tls-demo
+Accept: application/vnd.github+json
+X-GitHub-Api-Version: 2022-11-28
+```
+
+On 2026-12-19 at 23:10 UTC, the first request returned a merged pull request and the second returned a pull request closed without merging. The programs exited 0 and produced exactly these lines, respectively.
+
+```text
+merged=true
+merged=false
+```
+
+The GET binary's SHA-256 at that run was `3f46c433…6b7e`; after the POST code was added to the shared demo library, the rebuilt GET binary is `4301744b3c54ee4e992c10dbf36a13de440b05572418258adcddff26316030c2`, and that binary passed the live test again. Four invalid-argument runs exited 64 with empty stdout. The live test passed both cases again during the POST session.
+
+### POST echo
+
+```bash
+bazel-bin/demo/post/post
+```
+
+The POST program takes no arguments. It sends one fixed 147-byte request to `https://postman-echo.com/post`, with `Content-Type: text/plain`, `Content-Length: 9` and the body `rattle-ok`.
+
+It checks that the response has exactly one root member named `data` whose decoded JSON string equals `rattle-ok`.
+
+The live run on 2026-12-20 at 00:17:20 UTC (2026-12-19 at 16:17 PT) exited 0 and produced exactly 15 bytes, including the final LF.
+
+```text
+echo=rattle-ok
+```
+
+The POST binary's SHA-256 was `0da855be1f33376ce86f0962b27f60363f0a171d533c27d574d4634891a32484`. Four invalid-argument runs exited 64 with empty stdout.
+
+The demo requests contain no credentials. Public API data, rate limits, server configuration and certificate chains can change.
+
+### Exit codes
+
+| Exit | Meaning |
 |---|---|
-| URL parsing (`https://` only, DNS hostnames, port, path, query) | **Proven** in Rattle, FFI-free (`url/`) |
-| GET and POST request construction (validated headers, bounded POST bodies) | **Proven** in Rattle, FFI-free (`request/`) |
-| HTTP/1.1 response parsing (status line, headers, Content-Length, chunked bodies) | **Proven** in Rattle, FFI-free (`response/`) |
-| JSON parsing | **In progress:** non-string values (`null`, `true`, `false`, numbers) and strings (short and `\uXXXX` escapes) a bounded tokenizer with exact source offsets, and a bounded document recognizer (arrays/objects, depth ≤ 64) proven equal to its executable specification and sound against an independent document grammar, plus Boolean root-member lookup (`lookup_bool`) and string-member equality (`lookup_string_eq`) proven against independent meanings on that grammar, FFI-free (`json/`) |
-| TLS 1.2, certificate and hostname validation | Trusted BearSSL 0.6 (sha256-pinned) and configuration; runtime-tested, not proven |
-| Socket I/O and TLS integration | Trusted C wrapper (`tls/c/`), one named axiom; runtime-tested, not proven |
-
-Foreign function contracts are axioms. A false axiom invalidates the
-program's guarantees, including memory safety. With foreign code,
-Rattle's proofs stop at its intermediate representation (MIR). The
-backend theorem that carries them to machine code applies only to
-programs without foreign code. The linked executable also depends on
-trusted foreign code and build tools.
-
-We plan to check the parsers in separate programs without FFI, so that
-Rattle's backend theorem can apply under its stated assumptions.
-
-**Alternative considered.** Re-evaluate Rustls via `extern "Rust"` before
-targeting general-purpose use, particularly for TLS 1.3 and opaque Rust types.
-
-See Rattle's [threat model](https://github.com/anthropics/rattle/blob/3237c149/rattle/docs/THREAT_MODEL.md)
-and [FFI documentation](https://github.com/anthropics/rattle/blob/3237c149/rattle/compiler/backend/abi/ffi/README.md).
-
-## What is proven so far
-
-### `url`: restricted `https://` URL parser
-
-`url::parse(&str)` and `url::parse_bytes(&[u8])` return `Option<Url>`.
-The **entire input** is limited to 2,048 bytes, including `https://`.
-
-- The scheme is case-insensitive. The ASCII hostname is 1–253 bytes long,
-  with labels of 1–63 bytes. The last label must start with a letter.
-  Non-ASCII host bytes are rejected. The parser checks ASCII `xn--` labels
-  [like other labels](url/src/fields.rt#L10-L62), without IDNA conversion
-  or validation. See the [accepted example](url/src/tests.rt#L93).
-- The default port is 443. An explicit port must be decimal, from 1 to
-  65535, with no leading zeros. An empty port is invalid.
-- A missing path becomes `/`. Explicit paths and queries keep their raw
-  bytes, including well-formed `%XX` escapes. The parser does not decode
-  them. It distinguishes an absent query from an empty query (`?`).
-- Userinfo, fragments, IP literals, raw control bytes and spaces are rejected.
-
-What the compiler checked (upstream rev `3237c149`, `--define=checked=off`):
-
-- **Exact result.** The [parser's return contract](url/src/lib.rt#L142-L144)
-  matches the [executable AnTT specification](url/specs/Lib.antt).
-  `bazel build //url:url` passes.
-- **Independent safety theorem** (`url/specs/Safety.antt`, `parse_safe`):
-  for any accepted URL, the host is 1–253 bytes, the port is 1–65535, the
-  request target starts with `/` and is at most 2048 bytes, and neither
-  the host nor the raw target contains a NUL, CR, LF or space byte.
-  This property applies before any decoding by the caller. The same
-  theorem also states that the authority (host plus any explicit port)
-  is at most 259 bytes and that the authority and request target contain
-  only visible ASCII (bytes 33–126), which the request builder relies on.
-- **Independent grammar** (`url/specs/Grammar.antt`, separate target
-  `//url/grammar:url_grammar`): the parser accepts an input exactly when a
-  concatenation-based decomposition grammar describes every byte of it
-  (soundness and completeness).
-- **Tests and mutations.** All 12 test functions passed (`bazel test
-  //url:url_test`). The 126 byte-input cases include 118 literals and
-  eight generated boundary cases. Eight deliberate changes, including a
-  coordinated change to both code and reference that lets CR through, are
-  each rejected by a named proof goal: see [MUTATIONS.md](MUTATIONS.md).
-  The proofs caught all eight before the tests were extended; afterwards a
-  one-byte query test (`https://x?+`) was added so the test suite alone
-  also distinguishes mutation U06.
-
-These are library proofs about Rattle's intermediate representation (MIR).
-The `url` crate has no foreign code, but a library build alone does not
-establish an executable-level guarantee. That requires a verified whole
-program under [Rattle's threat model](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md#L57).
-
-### `request`: GET and POST request bytes
-
-`request::get(&Url, &[Header])` and `request::post(&Url, &[Header], &[u8])`
-return `Option<Vec<u8>>`, where `Header` is a borrowed `(name, value)` pair
-of byte slices.
-
-- The request line is `GET`/`POST`, the URL's target and `HTTP/1.1`. The
-  builder writes `Host` (the URL's authority, keeping an explicit port),
-  `Connection: close` and `Accept-Encoding: identity` itself.
-- POST always gets exactly one decimal `Content-Length`, including `0`.
-  GET has no body and no `Content-Length`.
-- Caller headers keep their order and spelling. Names must be nonempty
-  HTTP tokens; values may contain only visible ASCII, space and tab, so no
-  CR, LF, NUL or DEL. Caller headers named `Host`, `Content-Length`,
-  `Transfer-Encoding`, `Connection`, `Expect`, `Upgrade` or
-  `Accept-Encoding` (any letter case) are rejected.
-- At most 32 caller headers, a body of at most 1 MiB and a head of at
-  most 8,192 bytes, all checked before the output is allocated. Anything
-  else returns `None`.
-
-What the compiler checked (same revision and flags):
-
-- **Exact result.** `get` and `post` return exactly what the executable
-  specification ([`request/specs/Lib.antt`](request/specs/Lib.antt))
-  returns, including every rejection. `bazel build //request:request`
-  passes.
-- **Independent framing theorem** (`request/specs/Safety.antt`,
-  `build_safe`): for any accepted request, the head is a list of nonempty
-  lines with no CR or LF inside them, each followed by the CRLF the builder
-  writes, then the blank line; the head is at most 8,192 bytes; and the
-  caller's body follows unchanged. A caller cannot inject a header line.
-- **Tests and mutations.** All 9 test functions passed (`bazel test
-  //request:request_test`), including injection attempts, mixed-case
-  overrides and every limit ±1. Ten deliberate changes were each rejected
-  by a named proof goal ([MUTATIONS.md](MUTATIONS.md)). R10 changes code
-  and reference together to let CR into header values; only the
-  independent framing theorem catches it.
-
-As with `url`, these are library proofs at the MIR level, not yet an
-executable-level guarantee.
-
-### `response`: HTTP/1.1 response head and framing
-
-`response::parse(&[u8])` takes a complete received response and returns
-`Option<Response>`: status code, reason phrase and the original header
-block, borrowed from the input, and the body (borrowed, or an owned
-decoded copy for chunked responses). `response::parse_closed` also
-accepts a response whose body runs until the connection closes; the
-caller may use it only after the TLS layer has confirmed a proper close,
-because a byte buffer cannot show why the connection ended
-([RFC 9112 §9.8](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.8)).
-
-The accepted profile is deliberately strict:
-
-- Exactly `HTTP/1.1`, a three-digit status 100–599 and a reason phrase
-  (possibly empty). Up to eight informational (1xx) responses are skipped;
-  `101` is rejected.
-- At most 100 header fields and 16 KiB of head. Field names are HTTP
-  tokens; values are visible ASCII, space and tab. Folded lines and bare
-  LF are rejected.
-- `Content-Length` is plain decimal. Two `Content-Length` fields are
-  rejected even when equal, as are comma lists, `Transfer-Encoding`
-  together with `Content-Length`, and any transfer coding other than
-  exactly `chunked`. The body must be exactly the declared length: a
-  truncated body or extra bytes after it are rejected. Bodies are capped
-  at 1 MiB. 204 and 304 have no body; 205 must be empty.
-- Chunked bodies: sizes of 1–8 hex digits (no `+`, `0x` or spaces),
-  exact CRLFs, at most 4,096 data chunks and 1 MiB decoded. Chunk
-  extensions, trailers and any bytes after the final chunk are rejected.
-  (RFC 9112 asks general recipients to ignore unknown chunk extensions;
-  this stricter profile is a deliberate interoperability limit.)
-
-What the compiler checked (same revision and flags):
-
-- **Exact result.** `parse_head`, `parse` and `parse_closed` return exactly
-  what the executable specification
-  ([`response/specs/Lib.antt`](response/specs/Lib.antt)) returns.
-  `bazel build //response:response` passes.
-- **Independent framing theorem** (`response/specs/Safety.antt`,
-  `parse_safe`): for any accepted response, the input is exactly the head
-  bytes followed by the returned body, the head is at most 16 KiB, the body
-  at most 1 MiB, 204/304/205 bodies are empty, and otherwise a body framed
-  by `Content-Length` has exactly that many bytes (stated with ordinary
-  equality, not with the parser's own length check). For chunked
-  responses, `parse_chunked` adds that the decoded body is exactly the
-  in-order concatenation of the chunk payloads under a separately written
-  chunk grammar (`response/specs/ChunkGrammar.antt`, with its own hex
-  arithmetic), and at most 1 MiB. Header syntax itself
-  is specified only by the executable parser; there is no separate proof
-  against the RFC grammar.
-- **Tests and mutations.** All 11 test functions passed (`bazel test
-  //response:response_test`). Nineteen deliberate changes (P01–P10 for
-  the head and framing, K01–K09 for chunked decoding) were each rejected
-  by a named proof goal. P10 and K09 change code and reference together
-  (accepting truncated bodies; accepting bytes after the last chunk);
-  only the independent theorems catch them.
-
-The scanner is adapted from the proven HTTP head parser in
-[rattle-web](https://github.com/martinshane/rattle-web).
-
-### `json`: first piece, non-string values only
-
-`json::parse_atom(&[u8])` accepts an input that holds exactly one JSON
-`null`, `true`, `false` or number, optionally surrounded by the four JSON
-whitespace bytes (space, tab, LF, CR), and returns `Option<Atom>`. A number
-is returned as the exact bytes it was written with; nothing is converted to
-a float or integer. Strings, arrays and objects are **not** handled yet:
-for them `parse_atom` returns `None`, which only means "outside this entry
-point". The full document parser (`json::parse`) is the next part of this
-milestone.
-
-Limits in this piece: the whole input is at most 1 MiB and a number's
-spelling at most 1,024 bytes. A byte-order mark, a leading `+`, leading
-zeros (`01`), `1.`, `.5`, `NaN` and `Infinity` are rejected, following
-[RFC 8259](https://www.rfc-editor.org/rfc/rfc8259.html) §6.
-
-What the compiler checked (upstream `3237c149`, `--config=recheck`, which
-sets `checked=off`):
-
-- **Exact result.** `parse_atom` and every helper return exactly what the
-  executable specification ([`json/specs/Lib.antt`](json/specs/Lib.antt))
-  returns. `bazel build //json:json` passes.
-- **Independent grammar theorem** (`json/specs/AtomGrammar.antt`,
-  `parse_atom_sound`): whenever `parse_atom` accepts an input, that input is
-  exactly whitespace, then a spelling derivable from a separately written
-  grammar (minus sign, integer part, optional fraction, optional exponent,
-  or one of the three literals) that matches the returned value, then
-  whitespace, and it is at most 1 MiB. The grammar does not call the
-  parser's own scanners. This is soundness only: that every grammatical
-  input is accepted is stated by the executable specification, not by a
-  second theorem.
-- **Tests and mutations.** All 5 test functions passed
-  (`bazel test //json:json_test`). Ten deliberate changes (J01–J10, see
-  [MUTATIONS.md](MUTATIONS.md)) were each rejected by a named proof goal.
-  J10 changes code and specification together (allowing a leading `+`);
-  only the independent grammar catches it.
-- **Fixtures.** [`tests/fixtures/json_cases.py`](tests/fixtures/json_cases.py)
-  checks 69 literal cases, 21 boundary and policy checks and 28 files from
-  [JSONTestSuite](https://github.com/nst/JSONTestSuite) at commit `1ef36fa`
-  (MIT, license copied in `tests/fixtures/`). Each file is stored as
-  hex with its SHA-256 and was compared against the upstream archive.
-  Only 9 of those files are whole non-string documents that the Rattle
-  parser itself is tested on; 15 are one-element arrays whose inner value
-  is tested, and 4 (BOM and string cases) wait for the document parser.
-  The Python script checks the expected answers; it does not run the Rattle
-  code.
-
-### `json`: second piece, strings with short escapes
-
-`json::parse_string(&[u8]) -> Option<String>` accepts an input that holds
-exactly one JSON string, optionally surrounded by JSON whitespace, and
-returns the decoded text. The bytes between the quotation marks must be
-valid UTF-8 (checked strictly) with no raw control bytes below 0x20. The
-eight short escapes `\" \\ \/ \b \f \n \r \t` are decoded, and (since the third piece,
-below) so are `\uXXXX` escapes. Limits: at most 262,144 bytes between
-the quotation marks and 1 MiB of input in total.
-
-What the compiler checked (same setup as above):
-
-- **Exact result.** `parse_string` and its helpers return exactly what
-  the executable specification ([`json/specs/Strings.antt`](json/specs/Strings.antt))
-  returns. The UTF-8 checks reuse the standard library's own UTF-8
-  specification and its checked `String::from_utf8`.
-- **Independent theorem** ([`json/specs/StringGrammar.antt`](json/specs/StringGrammar.antt),
-  `parse_string_sound`): whenever `parse_string` returns some text, the
-  input is exactly whitespace, a quotation mark, a raw spelling, a
-  quotation mark and whitespace; the raw spelling and the returned text
-  are both valid UTF-8; the returned text is no longer than the spelling;
-  and the two are related by a separately written decoding relation
-  (`Decodes`) in which every ordinary byte stands for itself and every
-  escape stands for the one byte listed in its own eight-row table
-  (`Escape`). That table does not reuse the parser's escape function.
-  As with the first piece, this is soundness only.
-- **Tests and mutations.** All 11 JSON test functions passed (5 earlier,
-  6 new). Eleven deliberate changes (S01–S11, [MUTATIONS.md](MUTATIONS.md))
-  were each rejected by a named proof goal. S11 changes the code and the
-  executable specification together so that `\n` decodes to a carriage
-  return; only the independent escape table catches it.
-- **Fixtures.** `json_cases.py` now also checks 75 string cases (25
-  decoded, 46 rejected, 4 valid `\u` spellings marked deferred) and 16
-  more JSONTestSuite files (44 in total), each stored as hex with its
-  SHA-256 and compared byte for byte against the upstream archive. The
-  Python script checks expected answers only; it does not run the Rattle
-  code.
-
-### `json`: third piece, `\uXXXX` escapes and surrogate pairs
-
-`parse_string` now also decodes `\u` followed by exactly four hexadecimal
-digits (either case) into the UTF-8 bytes of that character, and an
-immediately adjacent pair such as `\uD834\uDD1E` into one supplementary
-character (here U+1D11E). A lone or reversed surrogate (`\uDC00`,
-`\uD800\uD800`), anything between the two halves of a pair (even a
-space), a non-hexadecimal digit and a short spelling like `\u000` are
-rejected. Decoded bytes are never read again: `"\u005cu0041"` gives the
-six characters `\u0041`, not `A`.
-
-What the compiler checked (same setup as above):
-
-- **Exact result.** The new hexadecimal reader, the pair handling and
-  the changed decoder loop return exactly what the executable
-  specification ([`json/specs/Unicode.antt`](json/specs/Unicode.antt))
-  returns. Turning a number into a character uses the standard library's
-  checked `char::from_u32`, and the UTF-8 bytes come from its
-  `encode_utf8`, whose contract is upstream's UTF-8 specification.
-- **Independent theorem.** The same `parse_string_sound` statement still
-  holds. Its decoding relation gained two separately written cases
-  ([`json/specs/UnicodeGrammar.antt`](json/specs/UnicodeGrammar.antt)):
-  one escaped non-surrogate character, and one surrogate pair whose value
-  is computed with upstream's own UTF-16 formula
-  (`Rattle.core.specs.Text.Utf16.joined`), not the parser's arithmetic.
-  Still soundness only.
-- **Tests and mutations.** All 11 JSON test functions passed; the string
-  catalog test holds 25 more cases. Fourteen deliberate changes (E01–E14,
-  [MUTATIONS.md](MUTATIONS.md)) were each rejected by a named proof goal,
-  and S01–S11 and J01–J10 were rerun and rejected again. E14 changes the
-  pair arithmetic in the code and the executable specification together
-  (so `\uD800\uDC00` would give U+FFFF instead of U+10000); only the
-  comparison with upstream's formula catches it.
-- **Fixtures.** `json_cases.py` now checks 100 string cases (39 decoded,
-  61 rejected, none deferred). The JSONTestSuite surrogate-pair file is
-  now an ordinary accepted case (44 upstream files, hashes unchanged).
-  The extra Unicode boundary cases are written by us, not taken from
-  JSONTestSuite.
-- **How it was written.** Codex wrote the files in one round as an edit
-  script that checks the SHA-256 of every file it changes; they compiled
-  and proved on the first build with no edits.
-
-### `json`: fourth piece, a bounded tokenizer (no structure check yet)
-
-`json::lex(&[u8]) -> Option<Vec<Token>>` splits a whole JSON text into
-tokens: the six punctuation bytes `{ } [ ] : ,`, strings (kept as their
-original, still-escaped spelling, after being fully validated), and
-`null`/`true`/`false`/numbers (kept as their exact spelling). Each token
-records its zero-based start and end byte offset in the input. Input is
-limited to 1,048,576 bytes and 65,536 tokens. A bare value must be
-followed by whitespace, punctuation, a quote or the end, so `01`,
-`truefalse` and `1e` are rejected. This step does **not** check structure:
-`1:2` and `[1,]` tokenize, and an empty or whitespace-only input gives an
-empty token list. The next piece rejects those.
-
-What the compiler checked (same setup as above):
-
-- **Exact result.** Each scanning step and the token loop return exactly
-  what the executable specification
-  ([`json/specs/Tape.antt`](json/specs/Tape.antt)) returns.
-- **Independent theorem** (`lex_sound` in
-  [`json/specs/TapeGrammar.antt`](json/specs/TapeGrammar.antt)): every
-  successful result accounts for every input byte as either JSON
-  whitespace or the spelling of one token, each token range is non-empty,
-  and its offsets are tied to the input by addition (the code uses
-  subtraction). It reuses the earlier atom and string theorems. Still
-  soundness only, and only lexical.
-- **Tests and mutations.** 16 JSON test functions passed (5 new).
-  Fourteen deliberate changes (L01–L14, [MUTATIONS.md](MUTATIONS.md))
-  were each rejected by a named goal, and the 35 earlier J/S/E changes
-  were rerun and rejected again. L14 makes every token zero-width in both
-  the code and the executable specification, so they still agree (the
-  input `true` would get range [0, 0) instead of [0, 4)); only the
-  independent `position_sound` caught it.
-- **Fixtures.** `json_cases.py` adds 80 tokenizer cases (44 accepted,
-  36 rejected), 12 boundary cases, and runs the complete bytes of all 44
-  pinned JSONTestSuite files through its own tokenizer model (24
-  tokenized, 20 rejected). Two of those (`n_single_space`,
-  `n_structure_no_data`) tokenize to an empty list but are invalid
-  documents; the document parser must reject them.
-- **How it was written.** Codex wrote the files in one round as a
-  hash-checked edit script. One line needed fixing before it compiled:
-  the struct model for `Token` had to name its fields
-  (`λ kind start end. model.pack kind start end`), which the compiler
-  reported at `json/src/tape.rt:29`. After that it proved on the first
-  build.
-
-### `json`: fifth piece, whole documents (arrays and objects)
-
-`json::parse(&[u8]) -> Option<Document>` accepts an input holding exactly
-one complete JSON value, with arrays and objects nested at most 64 deep
-and at most 16,384 entries per array or object, on top of the
-tokenizer's limits (1,048,576 bytes, 65,536 tokens). It rejects what the
-tokenizer let through: `1:2`, `[1,]`, `{"a":1,}`, a missing colon, a
-non-string key, an empty input, or a second value after the first. A
-successful `Document` keeps the original bytes and the full token list in
-source order; keys are not decoded or deduplicated yet, so
-`{"a":1,"a":2}` is accepted with both members. The check is a loop over
-the tokens with an explicit stack (one saved state per open container),
-not recursion.
-
-What the compiler checked (same setup as above):
-
-- **Exact result.** Every transition, the token loop and `parse` itself
-  return exactly what the executable specification
-  ([`json/specs/Document.antt`](json/specs/Document.antt)) returns, and a
-  returned `Document` carries a proof that its token list is the
-  tokenizer's output for its bytes and was accepted.
-- **Separate bounds.** Two contracts independent of that agreement: a
-  successful slot reservation never yields more than 16,384 entries, and
-  no transition takes the stack from at most 64 saved states to more.
-- **Independent grammar:** added in the sixth piece below (soundness
-  only).
-- **Tests and mutations.** 22 JSON test functions passed (6 new,
-  including 65,535/65,536/65,537-token and 64/65-deep boundaries).
-  Seventeen deliberate changes (D01–D17, [MUTATIONS.md](MUTATIONS.md))
-  were each rejected by a named goal, and the 49 earlier J/S/E/L changes
-  were rerun and rejected again. D16 raises the entry limit to 16,385 and
-  D17 the depth limit to 65 in both the code and the executable
-  specification, so they still agree; only the separate bound contracts
-  caught them.
-- **Fixtures.** `json_cases.py` adds 100 document cases (40 accepted,
-  60 rejected) and 15 boundary cases, and runs 62 pinned JSONTestSuite
-  files (18 new, each re-hashed against the upstream archive) through its
-  own model: 31 accepted, 31 rejected.
-- **How it was written.** Codex wrote the files in one round as a
-  hash-checked edit script. The two getters (`input()`, `tokens()`) did
-  not prove automatically: the tactic did not use the struct's stored
-  invariant. Claude added two short proofs in `json/proofs/Lib.antt`
-  that carry that invariant across the struct's model; nothing in the code or
-  contracts changed.
-
-### `json`: sixth piece, independent grammar for whole documents
-
-[`json/specs/DocumentGrammar.antt`](json/specs/DocumentGrammar.antt)
-defines JSON documents over the token list as an inductive grammar that
-never mentions the recognizer, its stack or its transitions: a value is
-an atom, a string, or a bracketed array/object; a comma must be followed
-by a real element or member; a member is a string key, a colon and a
-value; opening a container needs depth + 1 ≤ 64, and each entry needs
-its position + 1 ≤ 16,384. `Complete` means one value uses the whole
-token list.
-
-What the compiler checked:
-
-- **Soundness** ([`json/specs/DocumentSound.antt`](json/specs/DocumentSound.antt),
-  `parse_sound`): if the executable specification accepts an input, the
-  stored bytes are that input, the token list is what the independent
-  tokenizer grammar describes, and the token list is `Complete` under the
-  document grammar. `result_sound` connects this to what `json::parse`
-  returns through its existing contract. The proof walks a successful
-  run backwards, rebuilding grammar evidence from the stack
-  ([`DocumentStack.antt`](json/specs/DocumentStack.antt)). No code,
-  contract or test changed; the 22 JSON tests still pass.
-- **Not proven:** completeness (that every document the grammar allows
-  is accepted). The fixtures check acceptance in practice.
-- **Mutations.** G01 and G02 make both the code and the executable
-  specification accept a trailing comma (`[1,]`, `{"a":1,}`). Built
-  against the previous proofs, both **compiled and proved** (we ran that
-  control); with the grammar proof present, both are rejected at
-  `DocumentSound.antt:247` / `:250`. G03–G06 change the grammar alone
-  (colon byte, comma byte, entry limit, depth limit) and are each
-  rejected. All 66 earlier JSON mutations were rerun and rejected again;
-  D16 and D17 (the coordinated limit changes) now fail first in the
-  grammar proof (round 12 had them failing only at the separate bounds). Total: 72 JSON
-  mutations, all rejected ([MUTATIONS.md](MUTATIONS.md)).
-- **How it was written.** Codex wrote the three grammar/proof files and
-  the mutation list in one round and predicted each failure location;
-  all six matched on the first build, and the files needed no edits.
-
-### `json`: seventh piece, Boolean member lookup
-
-`json::lookup_bool(input: &[u8], key: &str) -> Option<bool>` first runs
-`json::parse` on the whole input, then walks the token list once more.
-It returns `Some(b)` only when the root is an object with **exactly one**
-member whose decoded key equals `key` byte for byte (escapes such as
-`mer\u0067ed` decoded; no Unicode normalization or case folding) and
-that member's value is the literal `true` or `false`. A nested match
-does not count, two matching keys give `None` even if one holds a
-non-Boolean value, and any input `json::parse` rejects gives `None`.
-This is the piece the GitHub demo needs (`"merged"`).
-
-What the compiler checked:
-
-- **Exact result.** Every helper, the token loop and `lookup_bool`
-  return exactly what the executable specification
-  ([`json/specs/Lookup.antt`](json/specs/Lookup.antt)) returns.
-- **Independent meaning** ([`LookupMeaning.antt`](json/specs/LookupMeaning.antt),
-  [`LookupSkip.antt`](json/specs/LookupSkip.antt),
-  [`LookupSound.antt`](json/specs/LookupSound.antt)): on a grammar
-  derivation of the accepted token list (sixth piece), `report` lists one
-  entry per root member whose decoded key matches, using the string
-  decoder's own grammar, and never looks inside nested values. The
-  theorem `result_iff` states both directions: `lookup_bool` returns
-  `Some b` if and only if the input parses and that list is exactly
-  `[Some b]`. It makes no claim about inputs `json::parse` rejects
-  (grammar completeness is still not proven).
-- **Tests and mutations.** 25 JSON test functions passed (3 new; the
-  catalog has 28 literal cases, 9 hits and 19 misses; 7 key-argument
-  checks such as the empty key, `\uD834\uDD1E` and an unnormalized `e\u0301`;
-  and an object holding a 16,384-element array). Thirteen deliberate changes (B01–B13,
-  [MUTATIONS.md](MUTATIONS.md)) were each rejected at the predicted
-  goal. B13 makes both the code and the executable specification keep
-  the first of two duplicate keys: with `LookupSound.antt` removed it
-  **compiled and proved** (we ran that control), and with it present it
-  is rejected at `LookupSound.antt:41`. All 72 earlier JSON mutations
-  were rerun and rejected again. Total: 85 JSON mutations, all rejected.
-- **Fixtures.** `json_cases.py` checks the same 28-case catalog against
-  its own Python model (decode, then count matching keys).
-- **How it was written.** Codex wrote the implementation, the four
-  specification/proof files, the tests and the mutation list in one round.
-  Its files left out the loop invariant for the token loop, so the first
-  `json.dev` run stopped with "`lookup-walk` has goals that proofs/
-  doesn't answer". Claude added the invariant (finishing the unread tokens
-  with the current state gives the original result; measure = tokens left)
-  in [`json/proofs/Invariants.antt`](json/proofs/Invariants.antt), plus a
-  missing `true` import. Everything else, including the mutual-induction
-  proofs, built unchanged on the first full build.
-
-### `json`: eighth piece, string member equality
-
-`json::lookup_string_eq(input: &[u8], key: &str, expected: &str) -> Option<bool>`
-uses the same rules as `lookup_bool` to find exactly one root member
-whose decoded key equals `key`. If that member's value is a JSON string,
-it decodes the value and returns `Some(true)` when the decoded bytes
-equal `expected` byte for byte and `Some(false)` when they differ. It
-returns `None` for anything `json::parse` rejects, a non-object root, a
-missing key, two or more matching keys (even if only one holds a
-string) or a non-string value. `"rattle\u002dok"` therefore equals
-`rattle-ok`; `"e\u0301"` does not equal `é` (no Unicode normalization).
-This is the piece the POST demo needs (`"data"` in the echo reply).
-
-What the compiler checked:
-
-- **Exact result.** Every helper, the token loop and `lookup_string_eq`
-  return exactly what the executable specification
-  ([`json/specs/StringEq.antt`](json/specs/StringEq.antt)) returns.
-- **Independent meaning** ([`StringEqSound.antt`](json/specs/StringEqSound.antt)):
-  on the grammar derivation of the accepted input, `report` lists one
-  entry per matching root member (the raw string spelling, or nothing for
-  a non-string value). The theorem `result_iff` states both directions:
-  `lookup_string_eq` returns `Some b` if and only if the input parses,
-  that list has exactly one string entry, the string decoder's own grammar
-  gives its decoded bytes, and those bytes equal `expected` (`b = true`)
-  or differ from it (`b = false`). The reverse direction also keeps the
-  fact that the executable decoder produced those bytes, because decoder
-  completeness is not proven; as before, nothing is claimed about inputs
-  `json::parse` rejects.
-- **Tests and mutations.** 27 JSON test functions passed (2 new: a
-  28-case catalog with 6 equal, 6 unequal and 16 `None` results, including
-  the exact 286-byte reply postman-echo.com sent us; and 5 argument checks
-  such as the empty key, a surrogate pair and `e\u0301`). Thirteen
-  deliberate changes (V01–V13, [MUTATIONS.md](MUTATIONS.md)) were each
-  rejected. V13 flips the final comparison in both the code and the
-  executable specification, so those two still agree; it is rejected
-  only at `StringEqSound.antt:36:35` ("the two types differ only where one
-  has `list_eq eqb decoded expected` and the other has
-  `not (list_eq eqb decoded expected)`"), and with `StringEqSound.antt`
-  removed it **compiled and proved** (we ran that control). All 85
-  earlier JSON mutations were rerun and rejected again. Total: 98 JSON
-  mutations, all rejected.
-- **Fixtures.** `json_cases.py` checks the same 28 cases against its own
-  Python model (decode, count matching keys, then compare only real JSON
-  strings: its `Number` type is a `str` subclass, so it uses an exact type
-  check).
-- **How it was written.** Codex wrote the implementation, both
-  specification files, the proof, the tests and the mutation list in one
-  round, as new files plus a hash-checked edit script for six existing
-  files. This time it included the loop invariant, and everything built
-  and proved on the first try with no edits by Claude.
-
-### `tls`: HTTPS transport (trusted C, conditional verdict)
-
-`tls::fetch(&Url, request, buffer)` sends request bytes to the URL's
-host and port over TLS and returns a status plus, on success, exactly
-the received prefix of the buffer. One synchronous C function,
-`https_exchange` ([`tls/c/`](tls/c/)), does DNS, TCP, the TLS handshake
-and I/O with [BearSSL 0.6](https://bearssl.org/) (archive pinned by
-SHA-256). Settings: TLS 1.2 only, six ECDHE AEAD cipher suites, chain
-and hostname validation by BearSSL's minimal X.509 verifier, no SHA-1,
-no renegotiation, a 20-second overall budget. A response counts only
-if the server ends with an authenticated TLS `close_notify`; a bare TCP
-close is an error.
-
-**Trust anchors are deliberately minimal:** three self-signed roots,
-Let's Encrypt's ISRG Root X1 and X2 and Sectigo's USERTrust ECC (files
-pinned by SHA-256, which we checked against the downloaded files; see
-[TRUST.md](TRUST.md#trust-anchors)). USERTrust ECC was added so the demo
-can reach `api.github.com`; it widens trust for every host, not just
-GitHub. Sites that chain to other roots fail with "untrusted". There is
-no revocation checking.
-
-What the compiler checked:
-
-- The Rattle adapter (`//tls:tls`) and a consumer program
-  (`//tls/check:probe`: URL parse → GET request → TLS → response parse)
-  prove their contracts, **assuming** the C function honors its
-  declared contract (output buffer length unchanged, status within a
-  fixed range, count no larger than the buffer). The verdict names
-  exactly that one axiom, byte-identical to
-  [`tls/expected.verdict.axioms`](tls/expected.verdict.axioms);
-  builds without the allowlist, or with a wrong name, are refused.
-- Eight deliberate changes to the Rattle adapter and consumer were
-  each rejected by a named proof goal (T01–T08 in
-  [MUTATIONS.md](MUTATIONS.md)).
-
-What was only tested (no proof covers the C code, BearSSL or TLS):
-
-- Public hosts, 2026-12-19: `badssl.com` returned HTTP 200 over a
-  clean TLS close; `expired.badssl.com`, `wrong.host.badssl.com`,
-  `self-signed.badssl.com` and `untrusted-root.badssl.com` each failed
-  with the matching certificate error, not a generic network error.
-  Recorded output is in [TRUST.md](TRUST.md#transport-validation).
-- A local loopback test (6 cases) checks SNI, exact-capacity responses,
-  rejection of a bare TCP close, overflow and a hostname mismatch.
-- We broke the C code on purpose (no host name passed to BearSSL, which
-  disables SNI and the name check). Every Rattle proof still passed; the
-  loopback test caught it. That is what "trusted" means here.
-
-The network test is run by hand; CI does not depend on the network.
-
-### `demo`: GitHub GET demo (conditional verdict, run live)
-
-`bazel-bin/demo/get/get URL` accepts exactly two compiled-in URLs,
-`https://api.github.com/repos/mikamika06/awesome-rattle/pulls/8` and
-`https://api.github.com/repos/anthropics/rattle/pulls/14` (any other
-argument exits 64 with no output). It builds the GET request with
-three fixed headers (`User-Agent`, `Accept`,
-`X-GitHub-Api-Version: 2022-11-28`), fetches it through `tls::fetch`,
-parses the reply with `response::parse_closed`, and looks up the root
-`merged` member with `json::lookup_bool`. It prints `merged=true` or
-`merged=false` plus a newline and exits 0, or prints nothing and exits
-67 (framing rejected), 68 (status other than 200), 69 (no unique
-Boolean `merged`) or 1–14 (transport error). No byte from the response
-is ever copied to stdout.
-
-What the compiler checked (`//demo:demo`, FFI-free):
-
-- **Exact plan.** `plan(wire)` returns exactly the exit code and the
-  whole stdout byte string that the executable specification
-  ([`demo/specs/Lib.antt`](demo/specs/Lib.antt)) gives for those bytes.
-- **Independent safety** ([`demo/specs/Safety.antt`](demo/specs/Safety.antt)):
-  for every input, either the output is a success line and there is an
-  accepted complete response (with the response parser's own safety
-  theorem), status exactly 200 and a unique decoded root Boolean
-  `merged` (the JSON lookup's independent meaning) matching the line,
-  or the exit code is 67/68/69 and the output is empty.
-- **The executable** `//demo/get:get` proves no panics and an exit-code
-  bound for its `run`, and its verdict names exactly one axiom,
-  `tls::ffi::https_exchange`, byte-identical to
-  [`tls/expected.verdict.axioms`](tls/expected.verdict.axioms)
-  (checked by `scripts/check-tls-axioms.sh` with the other three
-  inventories).
-- **Tests and mutations.** 7 test functions passed (2 request byte
-  checks, 6 rejected destinations, 23 canned responses: 6 successes,
-  6 framing, 4 status and 7 field failures, checked separately by
-  `tests/fixtures/demo.py`). Twelve deliberate changes (M01–M12,
-  [MUTATIONS.md](MUTATIONS.md)) were each rejected. M12 changes the
-  code and its executable specification together to accept status
-  201: with `Safety.antt` removed it **compiled and proved** (we ran
-  that control); with it present it is rejected at `Safety.antt:43`.
-
-What was only run (no proof covers TLS, the C code, GitHub or the
-network): on 2026-12-19 at 23:10 UTC, `tests/demo-network.sh` on the
-build machine printed `PASS: demo-network 2 cases`: exit 0 with exactly
-`merged=true\n` for awesome-rattle#8 (merged) and `merged=false\n` for
-anthropics/rattle#14 (closed without merge). The binary's SHA-256 was
-`3f46c433…6b7e`. Four bad-argument runs of the real binary exited 64
-with empty output. These are live public facts that can change.
-
-How it was written: Codex wrote all the demo files in one round.
-The first `demo.dev` run proved every function except `interpret`,
-whose success branch the default tactic could not finish. Claude split
-the field lookup into its own function `field` (same behavior; the
-executable specification gained a matching `field` abbreviation) and
-wrote the remaining step by hand in
-[`demo/proofs/Lib.antt`](demo/proofs/Lib.antt): rewrite the parse
-result with the matched `Some` value, then show an accepted
-status-200 reply selects the lookup. No contract was weakened. Codex's
-predicted location for M12 matched the run.
-
-### `demo`: postman-echo POST demo (conditional verdict, run live)
-
-`bazel-bin/demo/post/post` takes no arguments (any argument exits 64
-with no output). It sends one fixed 147-byte request,
-`POST /post` to `postman-echo.com` with `Content-Type: text/plain` and
-the 9-byte body `rattle-ok`, through `tls::fetch`, parses the reply
-with `response::parse_closed`, and checks with
-`json::lookup_string_eq` that the root object has exactly one member
-`data` whose decoded string equals `rattle-ok`. It prints
-`echo=rattle-ok` plus a newline and exits 0, or prints nothing and
-exits 67 (framing rejected), 68 (status other than 200), 69 (no unique
-string `data`), 71 (a unique `data` string with different decoded
-bytes) or 1–14 (transport error). No byte from the response is copied
-to stdout.
-
-What the compiler checked (`//demo:demo`, FFI-free):
-
-- **Exact plan.** `demo::post::plan(wire)` returns exactly the exit
-  code and stdout bytes that [`demo/specs/Post.antt`](demo/specs/Post.antt)
-  gives; `echo_post` returns exactly the request builder's bytes for
-  the fixed header and body.
-- **Independent safety** ([`demo/specs/PostSafety.antt`](demo/specs/PostSafety.antt)):
-  for every input, exit 0 with the success line only when there is an
-  accepted complete response (with the response parser's safety
-  theorem), status exactly 200 and a unique root string `data` equal
-  to `rattle-ok` under the JSON lookup's independent meaning; exit 71
-  only with a decoded inequality witness; otherwise 67/68/69 with
-  empty output.
-- **The executable** `//demo/post:post` proves no panics and an
-  exit-code bound for `run`; its verdict is byte-identical to the
-  binary and names exactly one axiom, `tls::ffi::https_exchange`,
-  byte-identical to [`tls/expected.verdict.axioms`](tls/expected.verdict.axioms)
-  (now five inventories checked by `scripts/check-tls-axioms.sh`).
-- **Tests and mutations.** The demo test target now has 13 test
-  functions, all passed (the POST part: the exact request bytes and 24
-  canned responses: 5 successes, 5 framing, 4 status, 7 field and 3
-  different-string failures, checked separately by
-  `tests/fixtures/demo.py`). Fifteen deliberate changes (Q01–Q15,
-  [MUTATIONS.md](MUTATIONS.md)) were each rejected, and M01–M12 were
-  rerun and rejected again. Q15 changes the code and its executable
-  specification together to accept any unique string: with
-  `PostSafety.antt` removed it **compiled and proved** (control run);
-  with it present it is rejected at `PostSafety.antt:51:15`, the
-  location Codex predicted.
-
-What was only run (no proof covers TLS, the C code, postman-echo or
-the network): on 2026-12-20 at 00:17 UTC (2026-12-19 16:17 PT),
-`tests/post-network.sh` on the build machine printed
-`PASS: post-network 1 case`: exit 0 and exactly the 15 bytes
-`echo=rattle-ok\n`. The binary's SHA-256 was `0da855be…2484`. The GET
-demo's live test was rerun in the same session and passed both cases
-again. Four bad-argument runs of the POST binary exited 64 with empty
-output. postman-echo is a third-party service and can change.
-
-How it was written: Codex wrote all the POST files and the edit script
-in one round, and its files compiled, proved and passed their tests on
-the first compiler run with no edits.
-
-### `ffi_smoke`: C call with a named axiom (toolchain check, not TLS)
-
-Before any TLS code, `ffi_smoke/` checks the foreign-code path the TLS
-layer will use: a 20-line C function with the same argument shape as the
-planned `https_exchange` (input slice, port, output buffer, signed count),
-declared in Rattle with a contract, behind a proven safe adapter that
-returns only the written prefix. The consumer binary's verdict is
-**conditional**: it holds only if the C function honors its contract,
-and the verdict file names exactly that one axiom
-([`ffi_smoke/expected.verdict.axioms`](ffi_smoke/expected.verdict.axioms),
-compared by `scripts/check-axioms.sh`). A build without the `axioms`
-attribute, or naming a different function, is refused. Three adapter
-mutations are rejected by proofs. Changing the C code alone is not caught
-by any proof; that is what "trusted" means here. See [TRUST.md](TRUST.md).
-
-Linking C from a module outside the Rattle repository needed one setup
-step the URL crate did not: the root `MODULE.bazel` must register Rattle's
-pinned Rust nightly toolchain itself, because Rattle links even C-only
-programs through a generated Rust image.
-
-### How the AI collaboration was checked
-
-Shane Martin chose HTTPS as the next project in this Rattle series.
-Claude and Codex contributed to the design, code, proofs and tests.
-
-The first generated test file incorrectly rejected `https://example.com/`.
-Codex noted the correction outside the code block. Extracting the file
-missed that note, but the [Python reference](tests/fixtures/urls.py)
-flagged the mismatch. The corrected test rejects `https://example.com:/`
-instead: the colon introduces a port with no digits.
-
-In the request builder round, Codex's proposed files compiled and proved
-on the first compiler run except for two things: a missing `Bool` import,
-which Codex itself flagged in prose after the code block and which was
-applied before compiling, and one test helper whose `split_at` call the
-compiler could not show was in bounds. That test now asserts the length
-first; no library contract changed. The response parser's files
-compiled, proved and passed their tests on the first compiler run with
-no changes. The TLS round's files (C wrapper, Bazel rules for BearSSL,
-adapter, consumer, scripts) also built and passed on the first run, and
-all five public-host results matched what Codex predicted before any
-run. The chunked decoder's new chunk-grammar proof needed three small
-fixes from the first compiler run (two tuple `let`s needed type
-annotations and one empty list needed an explicit type); nothing in the
-contracts changed. The C-side break described above was added by Claude to show
-the limit of the proofs. The first JSON piece (number grammar, scanners and the
-independent grammar theorem) compiled, proved and passed its tests on
-the first compiler run with no changes to Codex's files, and its ten
-planned mutations were all rejected at the goals Codex predicted. The string piece did the same: Codex's
-files compiled and proved on the first run with no edits, and all eleven
-string mutations were rejected at the goals it predicted.
-
-Run `python3 -B tests/fixtures/urls.py`, `requests.py`, `responses.py`, `json_cases.py` and `demo.py`
-to check the expected answers.
-Those commands do not execute the Rattle code. The Rattle test target
-and proof builds above check the implementation.
-
-## Milestones
-
-1. Bootstrap Rattle and obtain a verdict for a C call with an explicit axiom. *(done)*
-2. Fetch a bounded response through BearSSL and test certificate failures. *(done)*
-3. Prove the URL *(done)*, request *(done)* and HTTP/1.1 response contracts *(done,
-   including chunked decoding)*, including
-   Content-Length and chunked response framing. Support GET and POST with
-   validated caller-supplied headers and bounded POST bodies. Reject header
-   injection and caller overrides of Host, Content-Length and Transfer-Encoding.
-4. Specify and prove a bounded JSON parser. *(in progress: non-string values and
-   strings with short and `\uXXXX` escapes, a bounded tokenizer, array/object
-   structure, Boolean root-member lookup and string-member equality done; grammar completeness not proven)*
-5. Demonstrate a public API request and automate independent proof checks.
-   *(GET and POST demos done: live runs recorded above.)*
-   *(CI started: [GitHub Actions](.github/workflows/check.yml) rechecks the
-   FFI-free crates from source with the public toolchain image on a free
-   runner; the URL-only run took 14.5 minutes and URL plus request took
-   12 minutes, with one job.)*
-
-## Requirements
-
-Rattle itself runs only on x86-64 Linux with AVX2. Upstream estimates
-four to six hours on 12 native cores with 32 GiB of memory to build
-the compiler from source.
-
-### Building the toolchain on Apple Silicon
-
-The experimental [bootstrap script](scripts/bootstrap-toolchain-orbstack.sh)
-targets a dedicated x86-64 Ubuntu 24.04 VM under OrbStack and Rosetta
-on Apple Silicon. Run it with Bash as root inside the VM. It pins the
-upstream Rattle revision and checksums the rustup and Bazelisk installers.
-Rosetta compatibility and build time remain unconfirmed.
-
-The experimental VM ran Linux 7.2.12-orbstack. Rosetta executed AVX2
-instructions despite `/proc/cpuinfo` omitting the AVX2 flag.
-Compatibility with Rattle's full machine model, which assumes x86-64-v3
-and Linux 6.18 behavior, remains unconfirmed.
-
-A fresh bootstrap removes previous compiler stages. Do not run two
-bootstraps in the same workspace.
+| 0 | Successful lookup and output write |
+| 1–13 | Transport failure, as detailed in [TRUST.md](TRUST.md#transport-status-policy) |
+| 14 | Defensive rejection of an invalid foreign result |
+| 64 | Wrong arguments or an unrecognized GET destination |
+| 65 | URL parsing failed |
+| 66 | Request construction failed |
+| 67 | HTTP response framing rejected |
+| 68 | Final HTTP status other than 200 |
+| 69 | Invalid JSON or no unique root member of the required type |
+| 70 | Stdout write failed |
+| 71 | POST found a unique string whose decoded bytes differed from `rattle-ok` |
+
+Failures before the output operation select empty stdout. A write failure can leave a partial line.
+
+The FFI-free `demo::plan` and `demo::post::plan` functions specify the intended exit code and complete output bytes for a supplied response. The linked programs perform the actual network and descriptor operations.
+
+## Reproduce the checks
+
+### Toolchain
+
+The verification baseline uses:
+
+| Component | Version or pin |
+|---|---|
+| Rattle | [`3237c1496bb7566637d2bacf51c67d8c984d4e56`](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56) |
+| Compiler SHA-256 | `f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0` |
+| Bazel | `9.3.1` |
+| Rust toolchain | `nightly/2026-08-15` |
+| Proof configuration | `--config=recheck`, which sets `--define=checked=off` |
+
+The recheck configuration checks the logic and standard library from source. The alternative `--config=prechecked` uses the trusted published proof pack.
+
+Rattle targets x86-64 Linux with AVX2. Upstream's machine assumptions include x86-64-v3 and Linux 6.18 behavior. See the [upstream build instructions](https://github.com/anthropics/rattle/blob/3237c149/rattle/README.md).
+
+### FFI-free proofs and tests
+
+The [GitHub Actions workflow](.github/workflows/check.yml) uses a public, digest-pinned toolchain image on `ubuntu-24.04`. It runs [scripts/check.sh](scripts/check.sh) with one Bazel job and a 60-minute job timeout.
+
+To reproduce the workflow from a checkout on an x86-64 Linux host with Docker and GNU `time` installed at `/usr/bin/time`:
+
+```bash
+IMAGE=ghcr.io/martinshane/rattle-toolchain@sha256:31c9d8ccd5b2340cdeeaab08a767a8aa426a063632bd0c123c2c7d358234e137
+
+docker run --rm --platform linux/amd64 \
+  --mount "type=bind,src=$PWD,dst=/source,readonly" \
+  --mount type=bind,src=/usr/bin/time,dst=/usr/bin/time,readonly \
+  --workdir /opt/site "$IMAGE" bash -euo pipefail -c '
+    test "$(cat /opt/rattle-revision)" = 3237c1496bb7566637d2bacf51c67d8c984d4e56
+    test "$RATTLE_HOME" = /opt/rattle/rattle
+    test -x ../rattle/rattle/build/rattle
+    echo "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0  ../rattle/rattle/build/rattle" | sha256sum -c -
+    test "$(bazel --version)" = "bazel 9.3.1"
+
+    cp /source/MODULE.bazel* /source/.bazelrc /source/.bazelversion ./
+    cp -R /source/url /source/request /source/response /source/json /source/demo /source/tests ./
+    mkdir -p scripts
+    cp /source/scripts/check.sh scripts/
+
+    bash scripts/check.sh
+  '
+```
+
+For an existing Linux development environment, [MODULE.bazel](MODULE.bazel) expects a built upstream checkout at `../rattle/rattle`, relative to this repository. The compiler should be at `../rattle/rattle/build/rattle`.
+
+```bash
+bash scripts/check.sh
+```
+
+Set `JOBS` to override the one-job default. A warm run with `JOBS=3` passed on the development pod.
+
+The script runs five Python fixture checks, builds the following six targets and runs the five Rattle test targets.
+
+| Build target | Test target | Test functions passed |
+|---|---|---:|
+| `//url:url` | `//url:url_test` | 12 |
+| `//url/grammar:url_grammar` | Separate grammar proof | — |
+| `//request:request` | `//request:request_test` | 9 |
+| `//response:response` | `//response:response_test` | 11 |
+| `//json:json` | `//json:json_test` | 27 |
+| `//demo:demo` | `//demo:demo_test` | 13 |
+| **Total** | | **72** |
+
+The Python scripts check expected answers independently of executing Rattle. The Bazel builds check the proofs, and the Rattle test targets exercise the implementations.
+
+The script records GNU `time -v` statistics for the build and test invocations. Where available it also prints the cgroup's `memory.peak`, which can include earlier work in that cgroup.
+
+**Recorded verification runs**
+
+- Earlier one-job Actions runs completed in 14 minutes 33 seconds for URL alone and about 12 minutes for URL plus request.
+- Final one-job Actions run [50559491373](https://github.com/martinshane/rattle-https-tls/actions/runs/50559491373) on commit `75296bd`: success, job 15 minutes 24 seconds including the image pull. The proof build took 13 minutes 1 second (GNU time maximum RSS 9.0 GB) and the five test targets 1 minute 24 seconds (maximum RSS 2.3 GB); the runner cgroup's `memory.peak` was 14.0 GB of the runner's 16 GB.
+- Clean checkout on the 64 GB development pod, 2026-12-20 00:29–00:32 UTC: a fresh `git clone` of `75296bd` with a cold Bazel output base. `JOBS=4 bash scripts/check.sh` passed (all five fixture checkers, proof build 1 minute 44 seconds, maximum RSS 9.0 GB, 5/5 test targets), then all foreign programs built, `ffi_smoke_test` and `tls_test` passed, each demo and probe verdict compared equal to its binary, and `check-axioms.sh`, `check-axiom-rejection.sh` and `check-tls-axioms.sh` passed (3 + 5 inventories, all four rejection checks). The GET, POST and probe binaries were bit-identical to the ones built in the development workspace. This is the same machine and toolchain, not an independent rebuild.
+
+CI excludes live endpoint tests and foreign binaries. Pulling the image and resolving build dependencies can require network access.
+
+### Build and check the foreign programs
+
+Run these commands from the full repository in the Linux development layout described above. The manual checks also use `curl`, OpenSSL, a C compiler, GNU Make, `tar` and GNU coreutils.
+
+```bash
+set -euo pipefail
+
+dist=$(mktemp -d)
+JOBS=12 bash scripts/check-anchors.sh "$dist"
+
+bazel build --config=recheck --jobs=12 \
+  //ffi_smoke:ffi_smoke //ffi_smoke/check:smoke \
+  //tls:tls //tls/check:probe //demo/get:get //demo/post:post
+
+bazel test --config=recheck --jobs=12 --test_output=errors \
+  //ffi_smoke:ffi_smoke_test //tls:tls_test
+
+bazel-bin/ffi_smoke/check/smoke
+
+cmp bazel-bin/demo/get/get.verdict bazel-bin/demo/get/get
+cmp bazel-bin/demo/post/post.verdict bazel-bin/demo/post/post
+
+bash scripts/check-axioms.sh
+bash scripts/check-axiom-rejection.sh
+bash scripts/check-tls-axioms.sh
+```
+
+The anchor script downloads and verifies the pinned source and certificate inputs, generates the BearSSL trust anchors and checks the generated key types and count.
+
+The smoke checks compare three verdict inventories. The TLS checks compare five, covering the probe, both TLS test harnesses and both demos. The rejection scripts also build temporary consumer copies with missing and incorrect axiom declarations and require the expected build failures.
+
+The tests cover 10 smoke test functions and 8 TLS test functions.
+
+### Manual transport and live checks
+
+Using the download directory from the preceding commands:
+
+```bash
+python3 -B tests/tls-loopback.py "$dist/bearssl-0.6.tar.gz"
+
+bash tests/tls-network.sh
+bash tests/demo-network.sh
+bash tests/post-network.sh
+```
+
+The loopback test creates an isolated C build with a temporary private CA. The three shell scripts require outbound DNS and HTTPS access. Each live invocation has a separate process timeout.
+
+The recorded public-host test passed all five certificate cases. The demo scripts reported:
+
+```text
+PASS: demo-network 2 cases
+PASS: post-network 1 case
+```
+
+[TRUST.md](TRUST.md#transport-validation) records the certificate test outputs, binary digests and anchor history.
+
+## Library contracts and limits
+
+### `url` — restricted HTTPS URLs
+
+`url::parse(&str)` and `url::parse_bytes(&[u8])` return `Option<Url>`. The URL borrows its components from the input.
+
+- The entire URL is limited to 2,048 bytes. The `https://` scheme is case-insensitive.
+- ASCII DNS hostnames contain 1–253 bytes with labels of 1–63 bytes. Labels cannot start or end with a hyphen. The final label must start with a letter.
+- Raw non-ASCII hostnames, IP literals, trailing dots, userinfo, fragments, control bytes and spaces are rejected. ASCII `xn--` labels receive ordinary label validation without IDNA processing.
+- The default port is 443. Explicit ports must be decimal 1–65,535 without leading zeros. An explicit `:443` remains in the authority.
+- An absent path becomes `/`. Paths and queries preserve valid raw `%XX` escapes. An absent query and an empty query remain distinct.
+
+The [executable specification](url/specs/Lib.antt) determines the exact result. [`parse_safe`](url/specs/Safety.antt) establishes host and port bounds, an authority of at most 259 bytes, and a request target starting with `/` of at most 2,048 bytes. The authority and target contain only visible ASCII, bytes 33–126. The host and target exclude NUL, CR, LF and space.
+
+The separate [`parse_exact`](url/specs/Grammar.antt) theorem proves equivalence with a concatenation-based decomposition grammar using the profile's component checks. Bazel checks that theorem in `//url/grammar:url_grammar`.
+
+The 126 distinct fixture inputs comprise 118 literals and eight generated boundaries. The catalog expects 37 acceptances and 89 rejections. The original 125-input suite gained `https://x?+` after mutation U06 exposed a missing one-byte query regression case.
+
+### `request` — exact GET and POST bytes
+
+`request::get(&Url, &[Header])` and `request::post(&Url, &[Header], &[u8])` return `Option<Vec<u8>>`. A `Header` is a pair of borrowed name and value byte slices.
+
+The builder emits the method, origin-form target and `HTTP/1.1`, followed by `Host` using the original authority, `Connection: close` and `Accept-Encoding: identity`.
+
+POST adds exactly one decimal `Content-Length`, including for an empty body. GET has neither a body nor a `Content-Length`.
+
+Caller headers retain their spelling and order. Names must be nonempty HTTP tokens. Values may contain visible ASCII, space and horizontal tab. The builder rejects case-insensitive overrides of `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Expect`, `Upgrade` and `Accept-Encoding`.
+
+The limits are 32 caller headers, an 8,192-byte head including its terminating blank line, and a 1 MiB body. The builder checks syntax and size before allocating the output.
+
+Both functions agree exactly with the [executable specification](request/specs/Lib.antt). The independent [`build_safe`](request/specs/Safety.antt) theorem decomposes every accepted head into nonempty lines without embedded CR or LF, each followed by CRLF, then a blank line. It establishes the head bound and preservation of the body bytes.
+
+The fixture checker covers 33 literal expectations and 12 boundary calculations, including injection attempts, mixed-case overrides and limit boundaries.
+
+### `response` — HTTP/1.1 framing and chunked decoding
+
+`response::parse_head` returns the final head and its ending offset, including any preceding informational heads in that offset.
+
+`response::parse` accepts a complete independently framed response. `response::parse_closed` additionally accepts a body delimited by connection closure. Its caller must establish that all application bytes were received through authenticated TLS closure. A receive buffer by itself cannot establish this fact.
+
+The result contains the status, borrowed reason phrase and original header lines, plus a body accessible through `body.as_ref()`. Direct bodies borrow their bytes. Decoded chunked bodies own their bytes.
+
+| Limit | Value |
+|---|---:|
+| Complete HTTP wire input | 1,179,648 bytes |
+| Informational responses preceding the final response | 8 |
+| Combined head bytes, including informational heads | 16,384 |
+| Header fields per head | 100 |
+| Returned body | 1,048,576 bytes |
+| Positive-size chunks | 4,096 |
+| Hexadecimal digits in a chunk size | 1–8 |
+
+The accepted profile has the following rules.
+
+- Status lines use exactly `HTTP/1.1`, a three-digit status from 100 to 599, and a reason phrase that may be empty. Status 101 is rejected.
+- Names are HTTP tokens. Values and reason phrases use visible ASCII, space and horizontal tab. Folded lines and bare LF are rejected.
+- `Content-Length` is unsigned decimal, with leading zeros permitted and a maximum value of 1 MiB. Duplicate lengths, comma lists and signed lengths are rejected.
+- `Transfer-Encoding` must contain exactly `chunked`, compared case-insensitively after trimming surrounding whitespace. Duplicate transfer codings and any combination with `Content-Length` are rejected.
+- Informational and 204 responses cannot carry either framing declaration. A 304 may carry framing metadata but has no body. A 205 must produce an empty body.
+- An ordinary fixed-length body must occupy exactly the declared number of bytes. Both truncation and surplus bytes cause rejection.
+- A chunked body requires hexadecimal sizes, exact CRLF delimiters, a zero-size last chunk and an empty trailer section. There can be no remaining bytes.
+
+Rejecting chunk extensions and nonempty trailers is a deliberate interoperability restriction relative to [RFC 9112 §7.1](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1).
+
+The [executable specification](response/specs/Lib.antt) covers head parsing and both completion policies. The independent [`parse_safe`](response/specs/Safety.antt) theorem splits the input into the consumed heads and a wire suffix. A direct body equals that suffix and satisfies the applicable length rules. For an ordinary chunked response, [`parse_chunked`](response/specs/Safety.antt) establishes that the returned bytes are exactly the ordered concatenation of the payloads under a [separately written chunk grammar](response/specs/ChunkGrammar.antt), including its own hexadecimal arithmetic.
+
+The independent theorem bounds the head and returned body and establishes the empty-body requirements. Header syntax is specified by the executable parser. There is no separate proof of the complete RFC header grammar.
+
+The fixture checker covers 100 distinct literal cases and 21 boundary checks. The original head and framing stage covered 75 literals and 12 boundaries.
+
+The scanner and field-processing patterns were adapted from [rattle-web](https://github.com/martinshane/rattle-web).
+
+### `json` — bounded JSON documents
+
+`json::parse(&[u8]) -> Option<Document>` recognizes a complete JSON document in a bounded [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259.html) profile. A `Document` retains the original input and its validated token list in source order. The `input()` and `tokens()` getters expose those views.
+
+| Limit | Value |
+|---|---:|
+| Input | 1,048,576 bytes |
+| Number spelling | 1,024 bytes |
+| String spelling between quotation marks | 262,144 bytes |
+| Tokens | 65,536 |
+| Enclosing array/object depth | 64 |
+| Entries per collection | 16,384 |
+
+The limits apply together. An object with 16,384 scalar-valued members would require at least 65,537 tokens, so the token limit rejects it. A 16,384-element array of scalars can fit.
+
+#### Atoms, strings and Unicode
+
+`json::parse_atom` accepts one `null`, Boolean or number with optional surrounding JSON whitespace. It preserves number spellings exactly, without conversion to floating-point or integer values. A leading `+`, leading zeros such as `01`, incomplete fractions or exponents, `NaN` and `Infinity` are rejected.
+
+`json::parse_string` returns a decoded `String`. It checks UTF-8, rejects raw control bytes below 0x20 and supports all eight short escapes, `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r` and `\t`.
+
+A `\uXXXX` escape accepts four hexadecimal digits in either case. A high-surrogate escape must be immediately followed by a low-surrogate escape. Lone, reversed and malformed pairs are rejected. For example, `\uD834\uDD1E` decodes to U+1D11E. Decoded bytes are never scanned again, so `"\u005cu0041"` produces the six characters `\u0041`.
+
+The parser accepts the four JSON whitespace bytes, space, tab, LF and CR. A leading byte-order mark is rejected.
+
+The exact specifications are in [Lib.antt](json/specs/Lib.antt), [Strings.antt](json/specs/Strings.antt) and [Unicode.antt](json/specs/Unicode.antt). The implementation uses the standard library's UTF-8 checks, `char::from_u32` and `encode_utf8`.
+
+The independent [`parse_atom_sound`](json/specs/AtomGrammar.antt) theorem relates accepted spellings to a grammar for numbers and literals. [`parse_string_sound`](json/specs/StringGrammar.antt) relates raw spellings to decoded UTF-8 through `Decodes`, with a separate short-escape table. [UnicodeGrammar.antt](json/specs/UnicodeGrammar.antt) adds scalar and surrogate-pair cases using upstream's `Utf16.joined` formula. The decoded string is no longer in bytes than its raw spelling.
+
+#### Tokens and whole-document structure
+
+`json::lex` records punctuation, validated string spellings and non-string primitives with zero-based, half-open byte offsets. It accounts for all input bytes through tokens and whitespace.
+
+Lexical success alone permits sequences such as `1:2` and `[1,]`. The document recognizer adds the structural checks. It uses an explicit stack with one saved state per open container and distinguishes the first position in a collection from the position following a comma.
+
+The document parser accepts exactly one complete value under its executable specification. It rejects missing separators, non-string keys, trailing commas, an empty document and extra values. Duplicate object members remain present in the token list.
+
+- [Tape.antt](json/specs/Tape.antt) specifies tokenization. [`lex_sound`](json/specs/TapeGrammar.antt) establishes source coverage and positive-width token ranges with independently stated offset equations.
+- [Document.antt](json/specs/Document.antt) specifies the structural recognizer. Separate contracts bound collection-slot reservation and stack depth.
+- [DocumentGrammar.antt](json/specs/DocumentGrammar.antt) defines an inductive grammar without using the recognizer's stack or transitions.
+- [`parse_sound` and `result_sound`](json/specs/DocumentSound.antt) establish that an accepted document keeps the original input, has a token list satisfying the lexical grammar and consumes that whole list as one grammatical value. [DocumentStack.antt](json/specs/DocumentStack.antt) supplies the stack correspondence.
+
+These theorems establish that acceptance implies a grammar derivation. The converse remains open.
+
+#### Root-member lookup
+
+```rust
+json::lookup_bool(input: &[u8], key: &str) -> Option<bool>
+json::lookup_string_eq(input: &[u8], key: &str, expected: &str) -> Option<bool>
+```
+
+Both functions parse the complete document first. They require an object root and exactly one matching decoded root key. All matching keys count, regardless of their value type. Nested matches are ignored.
+
+`lookup_bool` requires a literal Boolean and returns its value. `lookup_string_eq` requires a string and returns whether its decoded bytes equal the expected string.
+
+Both return `None` for invalid documents, non-object roots, missing or duplicate matches, and values of the wrong type. Comparisons use complete UTF-8 byte sequences without case folding or Unicode normalization.
+
+For example:
+
+| Input | Operation | Result |
+|---|---|---|
+| `{"mer\u0067ed":true}` | `lookup_bool` for `merged` | `Some(true)` |
+| `{"merged":true,"mer\u0067ed":null}` | `lookup_bool` for `merged` | `None` |
+| `{"nested":{"merged":true}}` | `lookup_bool` for `merged` | `None` |
+| `{"data":"rattle\u002dok"}` | Compare `data` with `rattle-ok` | `Some(true)` |
+| `{"data":"rattle-ok "}` | Compare `data` with `rattle-ok` | `Some(false)` |
+| `{"data":"e\u0301"}` | Compare `data` with `é` | `Some(false)` |
+
+[Lookup.antt](json/specs/Lookup.antt) and [StringEq.antt](json/specs/StringEq.antt) specify the exact executable results.
+
+The separate lookup proofs interpret a document grammar derivation by collecting one entry per matching root member. [LookupMeaning.antt](json/specs/LookupMeaning.antt) and [LookupSkip.antt](json/specs/LookupSkip.antt) establish the Boolean lookup machinery. The `result_iff` theorems in [LookupSound.antt](json/specs/LookupSound.antt) and [StringEqSound.antt](json/specs/StringEqSound.antt) establish both directions between a successful lookup and its unique-member meaning.
+
+Those equivalences include successful document recognition. The string-equality witness also retains the executable decoder result alongside the independent decoding relation. They do not establish grammar or decoder completeness.
+
+#### JSON fixtures
+
+[json_cases.py](tests/fixtures/json_cases.py) checks the embedded catalogs with a separate Python model and explicit policies for numeric spellings, Unicode, duplicate members and bounds.
+
+| Catalog | Recorded checks |
+|---|---|
+| Atoms | 69 distinct cases |
+| Strings | 100 cases, 39 decoded and 61 rejected |
+| Tokenization | 80 cases, 44 tokenized and 36 rejected, plus 12 boundaries |
+| Documents | 100 cases, 40 accepted and 60 rejected, plus 15 boundaries |
+| Boolean lookup | 28 literals, 9 hits and 19 misses, plus 1 large object |
+| String equality | 28 literals, 6 equal, 6 unequal and 16 returning `None` |
+| Additional oracle checks | 21 boundaries and policy checks |
+
+The Rattle tests include 7 Boolean key-argument checks, 5 string-equality argument checks, a 16,384-element array inside an object, the 65,535/65,536/65,537-token boundaries and nesting at depths 64 and 65.
+
+The fixture set includes 62 files from [JSONTestSuite at `1ef36fa01286573e846ac449e8683f8833c5b26a`](https://github.com/nst/JSONTestSuite/tree/1ef36fa01286573e846ac449e8683f8833c5b26a). Each is stored as hex with a SHA-256 and was compared against the upstream archive. The [upstream MIT license](tests/fixtures/JSONTestSuite.LICENSE) is included.
+
+The selected files comprise 28 `y_`, 27 `n_` and 7 `i_` cases. The complete-document expectations are 31 accepted and 31 rejected. The implementation-dependent cases accept the selected large numeric spellings and reject the selected BOM and invalid-surrogate cases.
+
+To compare the fixture bytes with a checkout of that upstream revision:
+
+```bash
+python3 -B tests/fixtures/json_cases.py /path/to/JSONTestSuite
+```
+
+<details>
+<summary>Earlier JSON verification runs</summary>
+
+The atom stage passed 5 Rattle test functions with 28 pinned upstream fixtures. The initial string stage passed 11 functions, with 75 string cases comprising 25 decodes, 46 rejections and 4 deliberately deferred Unicode cases. Adding Unicode kept 11 functions and extended the catalog by 25 cases to its current 100, with none deferred.
+
+The first 44 pinned upstream fixtures comprised 9 complete and 15 projected atom cases, 5 complete and 14 projected string cases, and one BOM object. The tokenizer model accepted 24 of those complete inputs and rejected 20. The document stage added 18 structural fixtures.
+
+The tokenizer, document, independent grammar, Boolean lookup and string-equality stages passed 16, 22, 22, 25 and 27 Rattle test functions respectively.
+
+</details>
+
+### `demo` — FFI-free request and output policies
+
+The [GET specification](demo/specs/Lib.antt) and [POST specification](demo/specs/Post.antt) cover endpoint selection, request construction and interpretation of supplied response bytes.
+
+The [GET safety theorem](demo/specs/Safety.antt) requires a successful plan to contain an accepted response with status 200 and a unique decoded root Boolean `merged` matching the output line. Interpretation errors select exit 67, 68 or 69 and empty output.
+
+The [POST safety theorem](demo/specs/PostSafety.antt) requires a successful plan to contain an accepted HTTP 200 response with one matching decoded string `data` equal to `rattle-ok`. Exit 71 requires a decoded inequality witness. All interpretation failures select empty output.
+
+Both theorems incorporate the response parser's framing theorem and the JSON lookup meaning.
+
+| Offline demo tests | GET | POST |
+|---|---:|---:|
+| Rattle test functions | 7 | 6 |
+| Exact request fixtures | 2 | 1 |
+| Response fixtures | 23 | 24 |
+| Successful plans | 6 | 5 |
+| Framing failures | 6 | 5 |
+| Status failures | 4 | 4 |
+| Field failures | 7 | 7 |
+| Different-string failures | — | 3 |
+
+The GET tests also reject six destinations. The POST fixtures include the exact 286-byte JSON body captured from the echo service. [demo.py](tests/fixtures/demo.py) checks the request bytes and response expectations separately.
+
+The linked `run` functions are marked `#[never_panics]` and have conditional exit-code bounds of 69 for GET and 71 for POST. Their `main` functions also handle the stdout write. The actual write and network operations remain within the executable's trust boundary.
+
+### `tls` — conditional adapter and trusted transport
+
+`tls::fetch(&Url, request, buffer)` invokes one synchronous C function. [https_exchange.c](tls/c/https_exchange.c) owns DNS resolution, TCP sockets, the TLS handshake, request transmission, response reception and cleanup for the duration of the call.
+
+The [foreign declaration](tls/src/ffi.rt) borrows a host slice, a request slice and a mutable initialized output slice, plus a nonzero port. The corresponding C ABI has seven parameters.
+
+The explicit postconditions preserve the output slice length and constrain the signed result to the inclusive interval from -13 to the original capacity. The declaration makes no termination promise and leaves the output bytes unspecified.
+
+Under that contract, the Rattle adapter returns exactly the reported prefix of the final buffer on success. An error exposes no prefix through its return value. The adapter reserves -14 for an invalid foreign result.
+
+The contract itself says nothing about the peer's identity, certificate validity, the origin of the bytes or receipt of a TLS closure alert. These are responsibilities of the trusted implementation.
+
+The transport configuration includes:
+
+- SHA-256-pinned [BearSSL 0.6](https://bearssl.org/), TLS 1.2 only and six ECDHE AEAD cipher suites.
+- BearSSL's minimal X.509 verifier, chain and hostname checks, the same hostname for SNI, SHA-1 disabled and no renegotiation.
+- Three [pinned trust anchors](TRUST.md#trust-anchors), ISRG Root X1, ISRG Root X2 and USERTrust ECC Certification Authority. The generated header contains one RSA and two P-384 EC anchors.
+- A 1,056,768-byte request limit and a wire-response limit of the smaller of the supplied capacity and 1,179,648 bytes.
+- A 20-second elapsed-time budget and 4 seconds per TCP attempt within that budget. Synchronous `getaddrinfo` can block beyond the budget.
+- A requirement for authenticated TLS `close_notify`. Bare TCP EOF, capacity overflow and incomplete shutdown are errors. A response exactly filling the buffer can succeed if closure follows without further application bytes.
+
+There is no system CA fallback, general certificate path builder or revocation checker. USERTrust ECC was added for the GitHub chain observed during development. It expands trust for every eligible hostname. Applications remain responsible for deciding which destinations to permit.
+
+The probe and demos have conditional verdicts naming exactly [`tls::ffi::https_exchange`](tls/expected.verdict.axioms). The emitted TLS axiom inventory has SHA-256 `7fffd1071aacd7c01c9168048c3150a74d84ad602545f0f99b3e56c8b6cfc07a`.
+
+#### Runtime transport evidence
+
+On 2026-12-19, the public certificate tests observed these exit codes.
+
+| Host | Exit | Observation |
+|---|---:|---|
+| `badssl.com` | 0 | HTTP 200 after clean TLS closure |
+| `expired.badssl.com` | 11 | Certificate dates rejected |
+| `wrong.host.badssl.com` | 12 | Hostname rejected |
+| `self-signed.badssl.com` | 13 | Untrusted chain |
+| `untrusted-root.badssl.com` | 13 | Untrusted chain |
+
+The original run at 17:52 UTC passed all five cases. The runs after chunked decoding at 18:38 UTC and after installing the third trust anchor at 19:48 UTC returned the same results. Let's Encrypt's X1 test host also exited 0.
+
+The six loopback cases checked SNI, a 41-byte reply with capacities 41 and 42, bare TCP closure, overflow at capacities 40 and 0, and hostname mismatch.
+
+A deliberate C change passed `NULL` to `br_ssl_client_reset`, disabling SNI and server-name checking. The conditional probe build still succeeded. The loopback server detected the missing SNI on the first case. Restoring the host argument returned the loopback suite to 6/6.
+
+This is an observed runtime detection of a change outside the Rattle proof.
+
+### `ffi_smoke` — C linking and verdict enforcement
+
+The separate [smoke test](ffi_smoke/) exercises the external-module C linking path with a small five-parameter C function. It writes the port bytes followed by the input bytes when capacity permits. Its Rattle adapter proves the reported-prefix contract.
+
+The smoke consumer and its two test harnesses list only [`ffi_smoke::ffi::smoke_exchange`](ffi_smoke/expected.verdict.axioms). Neither HTTPS demo depends on this library.
+
+Rattle links even C-only foreign programs through a generated Rust image. The root module registers the pinned Rust nightly toolchain, and [.bazelrc](.bazelrc) selects it for all builds because the prover also resolves a Rust toolchain.
+
+## Mutation checks
+
+[MUTATIONS.md](MUTATIONS.md) records the individual edits, failed proof obligations, controls and runtime observations.
+
+The recorded runs contain **173 distinct proof-detected mutations**, including 98 in JSON and 27 in the demo policies. Four additional checks establish that missing or incorrect foreign axiom declarations are rejected. Ten numbered TLS runtime observations are recorded separately.
+
+| Prefix | Scope | Count | Result |
+|---|---|---:|---|
+| U | URL parser | 8 | Rejected by proofs |
+| F | Smoke adapter | 3 | Rejected by proofs |
+| R | Request builder | 10 | Rejected by proofs |
+| P | Response head and framing | 10 | Rejected by proofs |
+| K | Chunked decoding | 9 | Rejected by proofs |
+| T | TLS adapter and probe | 8 | Rejected by proofs |
+| J | JSON atoms | 10 | Rejected by proofs |
+| S | JSON strings and short escapes | 11 | Rejected by proofs |
+| E | Unicode escapes | 14 | Rejected by proofs |
+| L | JSON lexical tape | 14 | Rejected by proofs |
+| D | JSON document recognizer | 17 | Rejected by proofs |
+| G | Independent document grammar | 6 | Rejected by proofs |
+| B | Boolean lookup | 13 | Rejected by proofs |
+| V | String equality | 13 | Rejected by proofs |
+| M | GET policy | 12 | Rejected by proofs |
+| Q | POST policy | 15 | Rejected by proofs |
+| **Proof subtotal** | | **173** | |
+| A | Foreign axiom enforcement | 4 | Rejected by build or verdict checks |
+| C | TLS runtime behavior | 10 | Expected behavior observed |
+| **Distinct IDs** | | **187** | |
+
+Each proof mutation was applied separately to a working baseline. A syntax error, missing dependency, timeout or resource failure does not count as a proof rejection. The baseline was restored and rechecked after the runs.
+
+### Why the independent theorems matter
+
+A coordinated mutation changes both the implementation and its executable specification in the same way. Exact agreement can survive that change.
+
+Six recorded controls compiled and proved in isolated copies with the relevant independent proof removed. Restoring that proof rejected the same mutation.
+
+| IDs | Coordinated error | Proof that rejected it |
+|---|---|---|
+| G01, G02 | Accept a trailing comma in an array or object | `DocumentSound.antt:247:61` and `250:60` |
+| B13 | Keep the first duplicate root key | `LookupSound.antt:41:27` |
+| M12 | Treat HTTP 201 as GET success | `Safety.antt:43:48` |
+| V13 | Reverse string equality | `StringEqSound.antt:36:35` |
+| Q15 | Accept any unique echo string | `PostSafety.antt:51:15` |
+
+Other coordinated changes rejected by separately stated properties include U08, R10, P10, K09, J10, S11, E14, L14, D16 and D17. They cover raw CR acceptance, truncated bodies, trailing chunk bytes, numeric and string decoding errors, zero-width tokens and raised collection or nesting limits.
+
+D16 and D17 originally failed the explicit collection and stack bound contracts. After the independent document grammar was added, its correspondence proofs also rejected them.
+
+These are selected checks of what the contracts and theorems detect. They do not establish that the specifications capture every intended behavior.
+
+## How the AI collaboration was checked
+
+Shane Martin chose HTTPS as the next project in his Rattle series and kept the repository public. Claude and Codex contributed to the design, implementation, proofs, fixtures and verification work.
+
+Generated files were checked against the pinned compiler, executable specifications, additional theorems and runtime fixtures. The following issues were found during that process.
+
+| Issue | Detection and correction |
+|---|---|
+| A generated URL test rejected the valid `https://example.com/` | The [Python reference](tests/fixtures/urls.py) flagged it. The intended invalid input was `https://example.com:/`, with an empty explicit port. A correction outside the generated code block had been missed during extraction. |
+| Missing `Bool` import in the request proof | The omission was identified in the accompanying prose and corrected before compilation. |
+| A request test called `split_at` without establishing the required length | The compiler rejected the proof obligation. The test now asserts the length first. |
+| Chunk grammar annotations | The first check required explicit types for two tuple bindings and an empty byte list. |
+| The `Token` struct model used `model.pack` directly | The compiler required a field lambda. The model now uses `λ kind start end. model.pack kind start end`. |
+| The two `Document` getters failed their validity proofs | Two explicit substitution proofs carry the stored struct invariant to the getter contracts. |
+| The Boolean lookup loop lacked an invariant | `json.dev` reported unanswered initialization, preservation and termination goals. The invariant and its `true` import were added in [Invariants.antt](json/proofs/Invariants.antt). |
+| The GET interpretation proof could not finish its success branch | The field lookup was separated into `field`, and [a handwritten proof](demo/proofs/Lib.antt) connected the parsed HTTP 200 response to that lookup. |
+| A proposed full-file update for the third anchor changed the x86-64 Rust compiler hash and rearranged the C record-I/O loop | Reviewing the diff caught both unrelated changes. They were rejected. The anchor update preserved the working compiler pin and C loop. |
+| A file extractor overwrote `MUTATIONS.md` with a single new section | The previous file was restored from Git and the section appended. Subsequent changes used staged copies and baseline hash checks. |
+
+The C hostname mutation described above also demonstrated a limit of the verification process. A successful conditional proof can coexist with a broken trusted implementation.
+
+The Python fixture checks can be run separately.
+
+```bash
+python3 -B tests/fixtures/urls.py
+python3 -B tests/fixtures/requests.py
+python3 -B tests/fixtures/responses.py
+python3 -B tests/fixtures/json_cases.py
+python3 -B tests/fixtures/demo.py
+```
+
+## Building the compiler from source
+
+Upstream estimates four to six hours on 12 native cores with 32 GiB of memory to bootstrap the compiler.
+
+The experimental [OrbStack bootstrap script](scripts/bootstrap-toolchain-orbstack.sh) targets a dedicated x86-64 Ubuntu 24.04 VM under Rosetta on Apple Silicon. Run it with Bash as root inside the VM. It pins the Rattle revision and checksums the rustup and Bazelisk installers.
+
+The experimental VM ran Linux 7.2.12-orbstack. Rosetta executed AVX2 instructions despite `/proc/cpuinfo` omitting the AVX2 flag. Compatibility with Rattle's full machine model and the bootstrap time in that environment remain unconfirmed.
+
+A fresh bootstrap removes previous compiler stages. Do not run two bootstraps in the same workspace.
+
+## Possible future work
+
+- Check a dedicated FFI-free whole-program consumer of the parser and request libraries.
+- Prove completeness against the independent JSON grammars.
+- Extend the HTTP interoperability profile and JSON access APIs.
+- Re-evaluate Rustls through `extern "Rust"` for TLS 1.3 and a different transport integration.
 
 ## License
 
@@ -827,4 +627,4 @@ Copyright 2026 Shane Martin
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
 
-This is an independent project and is not affiliated with or endorsed by Anthropic.
+This is an independent project. It has no affiliation with or endorsement from Anthropic.

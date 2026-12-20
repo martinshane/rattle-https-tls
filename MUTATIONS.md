@@ -1,7 +1,8 @@
 # Mutation checks
 
-These checks deliberately change implementation behavior and verify
-that the applicable proof rejects the change.
+The tables record 173 distinct proof rejections across changes to
+implementations, specifications and grammars. Four axiom enforcement
+checks (A01–A04) and ten runtime observations (C01–C10) are separate.
 
 The URL rows below were run on 2026-12-19 on an x86-64 RunPod CPU pod
 (the `--config=recheck` build of `//url:url`, upstream rev `3237c149`).
@@ -193,8 +194,8 @@ bazel test --jobs=12 --config=recheck //response:response_test --test_output=err
 python3 -B tests/fixtures/responses.py
 ```
 
-Chunked body decoding is a separate verification stage. Its planned
-fixtures establish no claim that this response parser decodes chunks.
+P01–P10 cover the response head and framing. K01–K09 below cover
+chunked decoding.
 
 ## HTTP chunked decoding
 
@@ -280,9 +281,9 @@ depend on the foreign contract remaining in force.
 bash scripts/check-tls-axioms.sh
 ```
 
-The script checks the complete inventory of the real consumer and
-both TLS test harnesses. It then builds a temporary copy of the
-consumer successfully before exercising A03 and A04.
+The script checks five inventories for the probe, both TLS test
+harnesses and the GET and POST demos. It builds a temporary copy of
+the probe successfully before exercising A03 and A04.
 
 ## TLS runtime checks
 
