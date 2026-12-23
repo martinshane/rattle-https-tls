@@ -401,6 +401,13 @@ against the original hostname. Callers are responsible for deciding
 which URLs and destinations they permit. The client does not enforce
 an outbound network access policy.
 
+## Not covered
+
+No proof or test here covers timing or other side channels, or the
+bytes that stay in memory after an exchange. BearSSL's own claims about
+constant-time code are its authors'. The programs assume that
+descriptors 0, 1 and 2 are open at the start.
+
 ## Inventory verification
 
 The expected complete verdict texts are stored in:
